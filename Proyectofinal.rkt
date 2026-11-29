@@ -2,6 +2,7 @@
 
 ; -----------------------------------------  Integrantes --------------------------------------------------
 ;; Jean Carlo Sanchez Parra - 202610123
+;; Jean Carlo Castañeda Trujillo - 202610106
 ;; (Agregar los demás integrantes del grupo LogicFusion)
 
 ; =========================================================================================================
@@ -44,7 +45,7 @@
       "PROGRAM" "{" "proc" "main" "(" ")" "{" expresion "}" "}")
      un-programa)
 
-    ;; Declaración de variables mutables e inmutables (const)
+    ;; Declaración de variables mutables e inmutables (const)y procedimientos (proc)
     (declaracion
      (tipo-dato identificador "=" expresion ";")
      decl-var)
@@ -52,6 +53,16 @@
     (declaracion
      ("const" tipo-dato identificador "=" expresion ";")
      decl-const)
+
+    ;; Declaración de funciones/procedimientos (soportan recursión por defecto)
+    (declaracion
+     ("proc" identificador "=" "lambda" "(" (separated-list parametro ",") ")" "{" expresion "}")
+     decl-proc)
+
+    ;; Parámetros tipados para las funciones
+    (parametro
+     (tipo-dato identificador)
+     un-parametro)
 
     ;; Tipos de datos primitivos (y espacio listo para sat / compuestos)
     (tipo-dato ("int") tipo-int)
@@ -67,10 +78,25 @@
     (expresion ("True") bool-true)
     (expresion ("False") bool-false)
 
-    ;; Factorización LL(1) para lectura de variable vs. asignación con '->'
+    ;; Factorización LL(1) para lectura de variable vs. asignación con '->' o llamada a función '(...)'
     (expresion (identificador continuacion-id) id-o-asignacion-exp)
     (continuacion-id () sin-asignacion)
-    (continuacion-id ("->" expresion) con-asignacion)))
+    (continuacion-id ("->" expresion) con-asignacion)
+    (continuacion-id ("(" (separated-list expresion ",") ")") con-llamada)
+
+    ;; Retorno explícito e impresión (necesarios para funciones y bloques)
+    (expresion ("return" expresion) return-exp)
+    (expresion ("print" "(" (separated-list expresion ",") ")") print-exp)
+
+    ;; Secuenciación: BLOCK y LOCALS
+    (expresion
+     ("BLOCK" "{" expresion ";" (arbno expresion ";") "}")
+     block-exp)
+
+    (expresion
+     ("LOCALS" "{" declaracion (arbno declaracion) "}"
+               "{" expresion ";" (arbno expresion ";") "}")
+     locals-exp)))
 
 
 ; =========================================================================================================
@@ -101,6 +127,13 @@
 ; =========================================================================================================
 
 (define scheme-value? (lambda (v) #t))
+
+;; Tipo de dato para valores de procedimiento (Clausuras)
+(define-datatype procval procval?
+  (cerradura
+   (params (list-of parametro?))
+   (cuerpo expresion?)
+   (amb environment?)))
 
 ;; Cada variable en el ambiente almacena su tipo declarado, si es constante y una referencia (vector 1)
 (define-datatype celda celda?
@@ -209,6 +242,48 @@
 ; 5. EVALUADOR DE PROGRAMA, DECLARACIONES Y EXPRESIONES
 ; =========================================================================================================
 
+;; Evalúa una secuencia no vacía de expresiones y retorna el valor de la última
+(define eval-secuencia
+  (lambda (primera-exp resto-exps env)
+    (let ((val (eval-expression primera-exp env)))
+      (if (null? resto-exps)
+          val
+          (eval-secuencia (car resto-exps) (cdr resto-exps) env)))))
+
+;; Construye las celdas de los argumentos validando sus tipos y aplicando paso por valor
+(define construir-celdas-params
+  (lambda (params args)
+    (cond
+      ((and (null? params) (null? args)) '())
+      ((or (null? params) (null? args))
+       (eopl:error 'apply-procedure
+                   "Error de aridad: cantidad incorrecta de argumentos en llamada a función"))
+      (else
+       (cases parametro (car params)
+         (un-parametro (tipo id)
+                       (cons (crear-celda id tipo #f (car args))
+                             (construir-celdas-params (cdr params) (cdr args)))))))))
+
+(define extraer-ids-params
+  (lambda (params)
+    (map (lambda (p)
+           (cases parametro p
+             (un-parametro (tipo id) id)))
+         params)))
+
+;; Aplica un procedimiento (clausura) a una lista de valores evaluados
+(define apply-procedure
+  (lambda (proc args)
+    (if (procval? proc)
+        (cases procval proc
+          (cerradura (params cuerpo amb)
+                     (let* ((ids (extraer-ids-params params))
+                            (celdas-args (construir-celdas-params params args))
+                            (nuevo-amb (extend-env ids celdas-args amb)))
+                       (eval-expression cuerpo nuevo-amb))))
+        (eopl:error 'apply-procedure
+                    "Error: se intentó invocar '~s', que no es un procedimiento" proc))))
+
 (define eval-declaraciones
   (lambda (decls env)
     (if (null? decls)
@@ -223,7 +298,18 @@
                   (decl-const (tipo id exp)
                               (let* ((val (eval-expression exp env))
                                      (cel (crear-celda id tipo #t val)))
-                                (extend-env (list id) (list cel) env))))))
+                                (extend-env (list id) (list cel) env)))
+                  ;; Soporta recursión por defecto: la celda se crea antes de cerrar el ambiente
+                  ;; y luego se muta su vector interno con la clausura que ya incluye el nuevo-env.
+                  (decl-proc (id params cuerpo)
+                             (let* ((cel-proc (una-celda (tipo-void) #t (vector 'placeholder)))
+                                    (env-con-proc (extend-env (list id) (list cel-proc) env))
+                                    (clausura (cerradura params cuerpo env-con-proc)))
+                               (vector-set! (cases celda cel-proc
+                                              (una-celda (t c ref) ref))
+                                            0
+                                            clausura)
+                               env-con-proc)))))
           (eval-declaraciones (cdr decls) nuevo-env)))))
 
 (define eval-program
@@ -240,13 +326,27 @@
       (texto-lit (txt) (limpiar-cadena txt))
       (bool-true () #t)
       (bool-false () #f)
+      (return-exp (exp-ret) (eval-expression exp-ret env))
+      (print-exp (exps)
+                 (let ((vals (map (lambda (e) (eval-expression e env)) exps)))
+                   (for-each (lambda (v) (display v) (display " ")) vals)
+                   (newline)
+                   (if (null? vals) #t (car (reverse vals)))))
+      (block-exp (primera resto)
+                 (eval-secuencia primera resto env))
+      (locals-exp (primera-decl resto-decls primera-exp resto-exps)
+                  (let ((local-env (eval-declaraciones (cons primera-decl resto-decls) env)))
+                    (eval-secuencia primera-exp resto-exps local-env)))
       (id-o-asignacion-exp (id cont)
                            (cases continuacion-id cont
                              (sin-asignacion () (apply-env env id))
                              (con-asignacion (exp-val)
                                              (let ((nuevo-val (eval-expression exp-val env)))
-                                               (set-var-env! env id nuevo-val))))))))
-
+                                               (set-var-env! env id nuevo-val)))
+                             (con-llamada (args-exps)
+                                          (let ((proc (apply-env env id))
+                                                (args-vals (map (lambda (e) (eval-expression e env)) args-exps)))
+                                            (apply-procedure proc args-vals))))))))
 ; =========================================================================================================
 ; 6. PRUEBAS CON SCAN&PARSE (Requisito de la rúbrica)
 ; =========================================================================================================
@@ -281,13 +381,77 @@
      }
    }"))
 
-;; Ejemplos de cada producción de la parte 1 usando scan&parse
+;; Prueba 3 (Parte Funciones y BLOCK): Definición de procedimiento, paso por valor y secuencia BLOCK
+(eval-program
+ (scan&parse
+  "GLOBALS {
+     int a = 10;
+     proc identidad = lambda (int x) {
+       return BLOCK {
+         print(\"Ejecutando funcion identidad con:\", x);
+         x;
+       }
+     }
+   }
+   PROGRAM {
+     proc main() {
+       return BLOCK {
+         print(\"Bienvenidos a LogicFusion\");
+         identidad(a);
+       }
+     }
+   }"))
+
+;; Prueba 4 (Parte LOCALS y Alcance léxico): Sombreado de variable global, mutación local y retorno final
+(eval-program
+ (scan&parse
+  "GLOBALS {
+     int base = 10;
+     proc calcular = lambda (int altura) {
+       return LOCALS {
+         int resultado = 0;
+         int base = 25;
+       } {
+         print(\"Primera instruccion en LOCALS\");
+         resultado -> altura;
+         base;
+       }
+     }
+   }
+   PROGRAM {
+     proc main() {
+       return calcular(50)
+     }
+   }"))
+
+;; Prueba 5 (Recursión por defecto): Un procedimiento llamando a otro y probando su clausura
+(eval-program
+ (scan&parse
+  "GLOBALS {
+     proc eco = lambda (int n) {
+       return n
+     }
+     proc llamarEco = lambda (int x) {
+       return eco(x)
+     }
+   }
+   PROGRAM {
+     proc main() {
+       llamarEco(777)
+     }
+   }"))
+
+;; Ejemplos de cada producción usando scan&parse (Requisito rúbrica)
 (scan&parse "GLOBALS { int x = 1; } PROGRAM { proc main() { x } }")
 (scan&parse "GLOBALS { float y = 2.5; } PROGRAM { proc main() { y } }")
 (scan&parse "GLOBALS { string s = \"hola\"; } PROGRAM { proc main() { s } }")
 (scan&parse "GLOBALS { bool activo? = True; } PROGRAM { proc main() { activo? } }")
 (scan&parse "GLOBALS { void v = False; } PROGRAM { proc main() { v } }")
 (scan&parse "GLOBALS { const int c = 99; } PROGRAM { proc main() { c } }")
+(scan&parse "GLOBALS { proc f = lambda (int a, float b) { return a } } PROGRAM { proc main() { f(1, 2.5) } }")
+(scan&parse "GLOBALS { } PROGRAM { proc main() { BLOCK { 1; 2; } } }")
+(scan&parse "GLOBALS { } PROGRAM { proc main() { LOCALS { int z = 5; } { z -> 8; z; } } }")
+
 
 ;; Prueba 3 (Descomentar para verificar errores de tipo y mutabilidad):
 ;; Error de tipo inicial:
