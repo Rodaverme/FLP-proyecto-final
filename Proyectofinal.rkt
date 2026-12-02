@@ -3,6 +3,7 @@
 ; -----------------------------------------  Integrantes --------------------------------------------------
 ;; Jean Carlo Sanchez Parra - 202610123
 ;; Jean Carlo Castañeda Trujillo - 202610106
+;; Andres Mauricio Muñoz Garcia - 2610104
 ;; (Agregar los demás integrantes del grupo LogicFusion)
 
 ; =========================================================================================================
@@ -19,15 +20,11 @@
     (cadena-lit
      ("\"" (arbno (not #\")) "\"") string)
     
-    ;; Números enteros y flotantes (con y sin signo)
+    ;; Números enteros y flotantes sin signo; el menos se reconoce en la gramática
     (numero
      (digit (arbno digit)) number)
     (numero
-     ("-" digit (arbno digit)) number)
-    (numero
      (digit (arbno digit) "." digit (arbno digit)) number)
-    (numero
-     ("-" digit (arbno digit) "." digit (arbno digit)) number)
     
     ;; Identificadores: comienzan con letra, seguidos de letras, dígitos, '_' o '?' (ej. docente?)
     (identificador
@@ -72,28 +69,52 @@
     (tipo-dato ("void") tipo-void)
     (tipo-dato ("sat") tipo-sat)
 
-    ;; Expresiones base
-    (expresion (numero) numero-lit)
-    (expresion (cadena-lit) texto-lit)
-    (expresion ("True") bool-true)
-    (expresion ("False") bool-false)
+    ;; La asignación y el return tienen menor precedencia que las operaciones.
+    (expresion ("return" expresion) return-exp)
+    (expresion (comparacion resto-asignacion) operacion-exp)
+    (resto-asignacion () sin-asignacion)
+    (resto-asignacion ("->" expresion) con-asignacion)
 
-    ;; Factorización LL(1) para lectura de variable vs. asignación con '->' o llamada a función '(...)'
-    (expresion (identificador continuacion-id) id-o-asignacion-exp)
-    (continuacion-id () sin-asignacion)
-    (continuacion-id ("->" expresion) con-asignacion)
+    ;; Comparaciones: una comparación opcional por expresión.
+    (comparacion (suma resto-comparacion) comparacion-exp)
+    (resto-comparacion () sin-comparacion)
+    (resto-comparacion (operador-rel suma) con-comparacion)
+    (operador-rel ("==") igual-op)
+    (operador-rel ("!=") distinto-op)
+    (operador-rel (">") mayor-op)
+    (operador-rel ("<") menor-op)
+    (operador-rel (">=") mayor-igual-op)
+    (operador-rel ("<=") menor-igual-op)
+
+    ;; Suma y resta tienen menor precedencia que multiplicación y división.
+    (suma (producto (arbno operador-suma producto)) suma-exp)
+    (operador-suma ("+") mas-op)
+    (operador-suma ("-") menos-op)
+    (producto (factor (arbno operador-producto factor)) producto-exp)
+    (operador-producto ("*") mult-op)
+    (operador-producto ("/") div-op)
+
+    ;; Las expresiones base ahora se reconocen como factores.
+    (factor (numero) numero-lit)
+    (factor (cadena-lit) texto-lit)
+    (factor ("True") bool-true)
+    (factor ("False") bool-false)
+    (factor ("-" factor) negativo-exp)
+    (factor ("(" expresion ")") agrupacion-exp)
+
+    ;; Lectura de variable o llamada a procedimiento.
+    (factor (identificador continuacion-id) id-o-llamada-exp)
+    (continuacion-id () sin-llamada)
     (continuacion-id ("(" (separated-list expresion ",") ")") con-llamada)
 
-    ;; Retorno explícito e impresión (necesarios para funciones y bloques)
-    (expresion ("return" expresion) return-exp)
-    (expresion ("print" "(" (separated-list expresion ",") ")") print-exp)
+    (factor ("print" "(" (separated-list expresion ",") ")") print-exp)
 
-    ;; Secuenciación: BLOCK y LOCALS
-    (expresion
+    ;; Secuenciación: BLOCK y LOCALS (sin cambios en su sintaxis).
+    (factor
      ("BLOCK" "{" expresion ";" (arbno expresion ";") "}")
      block-exp)
 
-    (expresion
+    (factor
      ("LOCALS" "{" declaracion (arbno declaracion) "}"
                "{" expresion ";" (arbno expresion ";") "}")
      locals-exp)))
@@ -319,14 +340,139 @@
                    (let ((global-env (eval-declaraciones decls-globales (empty-env))))
                      (eval-expression exp-main global-env))))))
 
+;; Comprueba que el lado izquierdo de -> sea un identificador simple.
+(define id-asignable
+  (lambda (comp)
+    (cases comparacion comp
+      (comparacion-exp (sum resto)
+        (cases resto-comparacion resto
+          (sin-comparacion ()
+            (cases suma sum
+              (suma-exp (prod ops prods)
+                (if (null? ops)
+                    (cases producto prod
+                      (producto-exp (fac ops2 facs)
+                        (if (null? ops2)
+                            (cases factor fac
+                              (id-o-llamada-exp (id cont)
+                                (cases continuacion-id cont
+                                  (sin-llamada () id)
+                                  (con-llamada (args) #f)))
+                              (else #f))
+                            #f)))
+                    #f))))
+          (con-comparacion (op derecha) #f))))))
+
 (define eval-expression
   (lambda (exp env)
     (cases expresion exp
+      (return-exp (exp-ret) (eval-expression exp-ret env))
+      (operacion-exp (comp resto)
+        (cases resto-asignacion resto
+          (sin-asignacion () (eval-comparacion comp env))
+          (con-asignacion (exp-val)
+            (let ((id (id-asignable comp)))
+              (if id
+                  (set-var-env! env id (eval-expression exp-val env))
+                  (eopl:error 'asignacion
+                              "El lado izquierdo de -> debe ser una variable")))))))))
+
+;; Evalúa operaciones del mismo nivel de izquierda a derecha.
+(define eval-operaciones
+  (lambda (acumulado ops restantes env evaluar aplicar)
+    (if (null? ops)
+        acumulado
+        (let* ((derecho (evaluar (car restantes) env))
+               (resultado (aplicar (car ops) acumulado derecho)))
+          (eval-operaciones resultado (cdr ops) (cdr restantes)
+                            env evaluar aplicar)))))
+
+(define validar-numeros
+  (lambda (a b)
+    (if (and (real? a) (real? b))
+        #t
+        (eopl:error 'aritmetica "Se esperaban dos números: ~s y ~s" a b))))
+
+(define aplicar-suma
+  (lambda (op a b)
+    (begin
+      (validar-numeros a b)
+      (cases operador-suma op
+        (mas-op () (+ a b))
+        (menos-op () (- a b))))))
+
+(define aplicar-producto
+  (lambda (op a b)
+    (begin
+      (validar-numeros a b)
+      (cases operador-producto op
+        (mult-op () (* a b))
+        (div-op ()
+          (if (zero? b)
+              (eopl:error 'aritmetica "División por cero")
+              (let ((r (/ a b)))
+                ;; Un cociente entero exacto sigue siendo int;
+                ;; un cociente fraccionario exacto se convierte en float.
+                (if (and (exact? r) (not (integer? r)))
+                    (* 1.0 r)
+                    r))))))))
+
+(define eval-suma
+  (lambda (exp env)
+    (cases suma exp
+      (suma-exp (primero ops restantes)
+        (eval-operaciones (eval-producto primero env) ops restantes
+                          env eval-producto aplicar-suma)))))
+
+(define eval-producto
+  (lambda (exp env)
+    (cases producto exp
+      (producto-exp (primero ops restantes)
+        (eval-operaciones (eval-factor primero env) ops restantes
+                          env eval-factor aplicar-producto)))))
+
+;; Las comparaciones entre booleanos usan False=0 y True=1 internamente.
+;; Se conserva #t/#f como resultado de tipo bool.
+(define aplicar-relacional
+  (lambda (op a b)
+    (cond
+      ((and (boolean? a) (boolean? b))
+       (aplicar-relacional op (if a 1 0) (if b 1 0)))
+      ((and (real? a) (real? b))
+       (cases operador-rel op
+         (igual-op () (= a b))
+         (distinto-op () (not (= a b)))
+         (mayor-op () (> a b))
+         (menor-op () (< a b))
+         (mayor-igual-op () (>= a b))
+         (menor-igual-op () (<= a b))))
+      (else (eopl:error 'relacional
+                        "Se esperaban dos números o dos booleanos: ~s y ~s" a b)))))
+
+(define eval-comparacion
+  (lambda (exp env)
+    (cases comparacion exp
+      (comparacion-exp (izquierda resto)
+        (let ((a (eval-suma izquierda env)))
+          (cases resto-comparacion resto
+            (sin-comparacion () a)
+            (con-comparacion (op derecha)
+              (aplicar-relacional op a (eval-suma derecha env)))))))))
+
+;; Evaluación de los factores: reutiliza los casos anteriores.
+(define eval-factor
+  (lambda (exp env)
+    (cases factor exp
       (numero-lit (num) num)
       (texto-lit (txt) (limpiar-cadena txt))
       (bool-true () #t)
       (bool-false () #f)
-      (return-exp (exp-ret) (eval-expression exp-ret env))
+      (negativo-exp (fac)
+        (let ((v (eval-factor fac env)))
+          (if (real? v)
+              (- v)
+              (eopl:error 'aritmetica "El signo menos requiere un número: ~s" v))))
+      (agrupacion-exp (e) (eval-expression e env))
       (print-exp (exps)
                  (let ((vals (map (lambda (e) (eval-expression e env)) exps)))
                    (for-each (lambda (v) (display v) (display " ")) vals)
@@ -337,16 +483,14 @@
       (locals-exp (primera-decl resto-decls primera-exp resto-exps)
                   (let ((local-env (eval-declaraciones (cons primera-decl resto-decls) env)))
                     (eval-secuencia primera-exp resto-exps local-env)))
-      (id-o-asignacion-exp (id cont)
-                           (cases continuacion-id cont
-                             (sin-asignacion () (apply-env env id))
-                             (con-asignacion (exp-val)
-                                             (let ((nuevo-val (eval-expression exp-val env)))
-                                               (set-var-env! env id nuevo-val)))
-                             (con-llamada (args-exps)
-                                          (let ((proc (apply-env env id))
-                                                (args-vals (map (lambda (e) (eval-expression e env)) args-exps)))
-                                            (apply-procedure proc args-vals))))))))
+      (id-o-llamada-exp (id cont)
+        (cases continuacion-id cont
+          (sin-llamada () (apply-env env id))
+          (con-llamada (args-exps)
+            (let ((proc (apply-env env id))
+                  (args-vals (map (lambda (e) (eval-expression e env)) args-exps)))
+              (apply-procedure proc args-vals))))))))
+
 ; =========================================================================================================
 ; 6. PRUEBAS CON SCAN&PARSE (Requisito de la rúbrica)
 ; =========================================================================================================
@@ -458,3 +602,32 @@
 ;; (eval-program (scan&parse "GLOBALS { int x = \"hola\"; } PROGRAM { proc main() { x } }"))
 ;; Error al modificar constante:
 ;; (eval-program (scan&parse "GLOBALS { const int c = 10; } PROGRAM { proc main() { c -> 20 } }"))
+
+;; Pruebas de gramática y evaluación (operaciones aritméticas y relacionales).
+(scan&parse "GLOBALS {} PROGRAM { proc main() { 2+3*4 } }")
+(scan&parse "GLOBALS {} PROGRAM { proc main() { (2+3)*4-5/2 } }")
+(scan&parse "GLOBALS {} PROGRAM { proc main() { -2.5 } }")
+(scan&parse "GLOBALS { int x = 0; } PROGRAM { proc main() { x -> 2+3 } }")
+(scan&parse "GLOBALS {} PROGRAM { proc main() { 2==2 } }")
+(scan&parse "GLOBALS {} PROGRAM { proc main() { 2!=3 } }")
+(scan&parse "GLOBALS {} PROGRAM { proc main() { 3>2 } }")
+(scan&parse "GLOBALS {} PROGRAM { proc main() { 2<3 } }")
+(scan&parse "GLOBALS {} PROGRAM { proc main() { 3>=3 } }")
+(scan&parse "GLOBALS {} PROGRAM { proc main() { 2<=3 } }")
+
+(eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { 2+3*4 } }")) ; 14
+(eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { (2+3)*4 } }")) ; 20
+(eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { 10-3-2 } }")) ; 5
+(eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { 8/2/2 } }")) ; 2
+(eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { -2.5*2 } }")) ; -5.0
+(eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { 5/2 } }")) ; 2.5
+(eval-program (scan&parse "GLOBALS { int x = 1; } PROGRAM { proc main() { BLOCK { x -> x+1; x; } } }")) ; 2
+(eval-program (scan&parse "GLOBALS { bool b = 2+3>=5; } PROGRAM { proc main() { b } }")) ; #t
+(eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { 2!=2 } }")) ; #f
+(eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { False<True } }")) ; #t
+
+;; Pruebas negativas: descomentar individualmente.
+;; (eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { 1/0 } }"))
+;; (eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { True+1 } }"))
+;; (eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { 1+2 -> 3 } }"))
+;; (eval-program (scan&parse "GLOBALS { int x = 1; } PROGRAM { proc main() { x -> 5/2 } }"))
