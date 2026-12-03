@@ -111,6 +111,13 @@
     (factor ("{" (separated-list entrada-dict ",") "}") dict-lit-exp)
     (entrada-dict (expresion ":" expresion) una-entrada-dict)
 
+
+    (factor ("FNC" "(" expresion "," "[" (separated-list clausula-sat ",") "]" ")") sat-fnc-exp)
+    (clausula-sat ("(" (separated-list literal-sat "or") ")") una-clausula-sat)
+    (literal-sat (numero) lit-pos)
+    (literal-sat ("-" numero) lit-neg)
+    (factor ("solve" "(" expresion ")") sat-solve-exp)
+
     
     (factor (identificador continuacion-id) id-o-llamada-exp)
     (continuacion-id () sin-llamada)
@@ -243,6 +250,12 @@
    (box vector?)))
 
 
+(define-datatype sat-instance sat-instance?
+  (una-sat-instance
+   (num-vars integer?)
+   (clausulas list?)))
+
+
 (define-datatype celda celda?
   (una-celda
    (tipo tipo-dato?)
@@ -271,7 +284,7 @@
       (tipo-float () (and (real? val) (not (and (integer? val) (exact? val)))))
       (tipo-string () (string? val))
       (tipo-bool () (boolean? val))
-      (tipo-sat () #t) 
+      (tipo-sat () (sat-instance? val))
       (tipo-list (subtipo)
                  (and (lf-list? val)
                       (cases lf-list val
@@ -298,7 +311,7 @@
       (tipo-string () "")
       (tipo-bool () #f)
       (tipo-void () 0)
-      (tipo-sat () #f)
+      (tipo-sat () (una-sat-instance 0 '()))
       (tipo-list (t) (una-lf-list '()))
       (tipo-vector (t) (un-lf-vector t (vector (vector))))
       (tipo-dict (kt vt) (un-lf-dict kt vt (vector '()))))))
@@ -432,6 +445,7 @@
       ((lf-list? e1) (lf-list? e2))
       ((lf-vector? e1) (lf-vector? e2))
       ((lf-dict? e1) (lf-dict? e2))
+      ((sat-instance? e1) (sat-instance? e2))
       (else #t))))
 
 
@@ -495,6 +509,72 @@
             (if (clave-valida-dict? k)
                 (loop (cdr rest) (dict-actualizar-pares acum k v))
                 (eopl:error who "Clave inválida (debe ser inmutable: int, float, string, bool o list): ~s" k)))))))
+
+
+(define convertir-literal-sat
+  (lambda (lit num-vars)
+    (let ((val (cases literal-sat lit
+                 (lit-pos (n) n)
+                 (lit-neg (n) (- n)))))
+      (if (and (integer? val)
+               (exact? val)
+               (not (= val 0))
+               (<= (abs val) num-vars))
+          val
+          (eopl:error 'FNC
+                      "Literal inválido ~s: debe ser entero entre 1 y ~s (o su negación)"
+                      val num-vars)))))
+
+(define convertir-clausula-sat
+  (lambda (claus num-vars)
+    (cases clausula-sat claus
+      (una-clausula-sat (lits)
+                        (if (null? lits)
+                            (eopl:error 'FNC "Una cláusula FNC no puede estar vacía")
+                            (map (lambda (l) (convertir-literal-sat l num-vars)) lits))))))
+
+(define literal-verdadero?
+  (lambda (lit asignacion)
+    (let* ((var (abs lit))
+           (val (list-ref asignacion (- var 1))))
+      (if (> lit 0) val (not val)))))
+
+(define clausula-verdadera?
+  (lambda (clausula asignacion)
+    (cond
+      ((null? clausula) #f)
+      ((literal-verdadero? (car clausula) asignacion) #t)
+      (else (clausula-verdadera? (cdr clausula) asignacion)))))
+
+(define formula-verdadera?
+  (lambda (clausulas asignacion)
+    (cond
+      ((null? clausulas) #t)
+      ((clausula-verdadera? (car clausulas) asignacion)
+       (formula-verdadera? (cdr clausulas) asignacion))
+      (else #f))))
+
+(define buscar-asignacion-sat
+  (lambda (n clausulas prefijo)
+    (if (= (length prefijo) n)
+        (if (formula-verdadera? clausulas prefijo)
+            prefijo
+            #f)
+        (let ((rama-true (buscar-asignacion-sat n clausulas (append prefijo (list #t)))))
+          (if rama-true
+              rama-true
+              (buscar-asignacion-sat n clausulas (append prefijo (list #f))))))))
+
+(define resolver-sat
+  (lambda (inst)
+    (if (sat-instance? inst)
+        (cases sat-instance inst
+          (una-sat-instance (num-vars clausulas)
+                            (let ((sol (buscar-asignacion-sat num-vars clausulas '())))
+                              (if sol
+                                  (una-lf-list (list #t (una-lf-list sol)))
+                                  (una-lf-list (list #f (una-lf-list '())))))))
+        (eopl:error 'solve "Se esperaba una instancia SAT creada con FNC, se recibió: ~s" inst))))
 
 
 ; =========================================================================================================
@@ -792,6 +872,18 @@
                                                       (eval-expression ev env)))))
                           entradas)))
           (construir-dict-desde-pares pares 'dict-literal)))
+
+
+      (sat-fnc-exp (exp-n claus-raw)
+        (let ((n (eval-expression exp-n env)))
+          (if (and (integer? n) (exact? n) (>= n 1))
+              (una-sat-instance
+               n
+               (map (lambda (c) (convertir-clausula-sat c n)) claus-raw))
+              (eopl:error 'FNC "El número de variables debe ser un entero positivo: ~s" n))))
+
+      (sat-solve-exp (exp-sat)
+        (resolver-sat (eval-expression exp-sat env)))
 
    
       (str-longitud-exp (exp-str)
@@ -1221,6 +1313,28 @@
      }
    }"))
 
+(eval-program
+ (scan&parse
+  "GLOBALS {
+     sat formula1 = FNC(4, [(1 or -2 or 4), (-1 or 3), (2 or -3 or -4)]);
+   }
+   PROGRAM {
+     proc main() {
+       return solve(formula1)
+     }
+   }"))
+
+(eval-program
+ (scan&parse
+  "GLOBALS {
+     sat insat = FNC(2, [(1 or 2), (-1 or 2), (1 or -2), (-1 or -2)]);
+   }
+   PROGRAM {
+     proc main() {
+       return solve(insat)
+     }
+   }"))
+
 ;; Ejemplos de cada producción usando scan&parse (Requisito rúbrica)
 (scan&parse "GLOBALS { int x = 1; } PROGRAM { proc main() { x } }")
 (scan&parse "GLOBALS { float y = 2.5; } PROGRAM { proc main() { y } }")
@@ -1236,6 +1350,7 @@
 ;; Ejemplo de producción de vectores con scan&parse
 (scan&parse "GLOBALS { vector<int> v = [1, 2, 3]; } PROGRAM { proc main() { make-vector(4) } }")
 (scan&parse "GLOBALS { dict<string, int> d = create-dict(\"a\", 1); } PROGRAM { proc main() { keys(d) } }")
+(scan&parse "GLOBALS { sat s = FNC(3, [(1 or -2), (2 or 3)]); } PROGRAM { proc main() { solve(s) } }")
 
 ;; Pruebas de operaciones aritméticas y relacionales.
 (scan&parse "GLOBALS {} PROGRAM { proc main() { 2+3*4 } }")
@@ -1259,6 +1374,35 @@
 (eval-program (scan&parse "GLOBALS { bool b = 2+3>=5; } PROGRAM { proc main() { b } }")) ; #t
 (eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { 2!=2 } }")) ; #f
 (eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { False<True } }")) ; #t
+
+
+;; Ejemplos adicionales de cada producción usando scan&parse (Requisito rúbrica)
+(scan&parse "GLOBALS { string s = \"abc\"; } PROGRAM { proc main() { longitud(s) } }")
+(scan&parse "GLOBALS { list<int> l = (1, 2, 3); } PROGRAM { proc main() { empty?(empty) } }")
+(scan&parse "GLOBALS { list<int> l = (1, 2, 3); } PROGRAM { proc main() { list?(l) } }")
+(scan&parse "GLOBALS { list<int> l = (1, 2, 3); } PROGRAM { proc main() { head(l) } }")
+(scan&parse "GLOBALS { list<int> l = (1, 2, 3); } PROGRAM { proc main() { tail(l) } }")
+(scan&parse "GLOBALS { list<int> l = (1, 2, 3); } PROGRAM { proc main() { append(l, (4, 5)) } }")
+(scan&parse "GLOBALS { list<int> l = (1, 2, 3); } PROGRAM { proc main() { ref-list(l, 0) } }")
+(scan&parse "GLOBALS { list<int> l = (1, 2, 3); } PROGRAM { proc main() { length(l) } }")
+(scan&parse "GLOBALS { vector<int> v = [1, 2, 3]; } PROGRAM { proc main() { vector?(v) } }")
+(scan&parse "GLOBALS { vector<int> v = [1, 2, 3]; } PROGRAM { proc main() { ref-vector(v, 0) } }")
+(scan&parse "GLOBALS { vector<int> v = [1, 2, 3]; } PROGRAM { proc main() { set-vector(v, 0, 9) } }")
+(scan&parse "GLOBALS { vector<int> v = [1, 2, 3]; } PROGRAM { proc main() { append-vector(v, 4) } }")
+(scan&parse "GLOBALS { vector<int> v = [1, 2, 3]; } PROGRAM { proc main() { delete-val-vector(v, 0) } }")
+(scan&parse "GLOBALS { vector<int> v = [1, 2, 3]; } PROGRAM { proc main() { insert-val-vector(v, 0, 8) } }")
+(scan&parse "GLOBALS { dict<string, int> d = {\"a\": 1}; } PROGRAM { proc main() { dict?(d) } }")
+(scan&parse "GLOBALS { dict<string, int> d = {\"a\": 1}; } PROGRAM { proc main() { ref-dict(d, \"a\") } }")
+(scan&parse "GLOBALS { dict<string, int> d = {\"a\": 1}; } PROGRAM { proc main() { set-dict(d, \"a\", 2) } }")
+(scan&parse "GLOBALS { dict<string, int> d = {\"a\": 1}; } PROGRAM { proc main() { append-dict(d, \"b\", 3) } }")
+(scan&parse "GLOBALS { dict<string, int> d = {\"a\": 1}; } PROGRAM { proc main() { keys-dict(d) } }")
+(scan&parse "GLOBALS { dict<string, int> d = {\"a\": 1}; } PROGRAM { proc main() { values(d) } }")
+(scan&parse "GLOBALS { dict<string, int> d = {\"a\": 1}; } PROGRAM { proc main() { values-dict(d) } }")
+(scan&parse "GLOBALS { } PROGRAM { proc main() { return print(\"ok\", 1) } }")
+(scan&parse "GLOBALS { int x = 1; } PROGRAM { proc main() { if (x == 1) { x } else { 0 } } }")
+(scan&parse "GLOBALS { int x = 1; } PROGRAM { proc main() { switch x { case 1: { 10 } default: { 0 } } } }")
+(scan&parse "GLOBALS { int x = 0; } PROGRAM { proc main() { while (x < 3) { x -> x + 1 } } }")
+(scan&parse "GLOBALS { int i = 0; } PROGRAM { proc main() { for (i -> 0; i < 3; i -> i + 1) { i } } }")
 
 ;; PRUEBAS DEL CONDICIONAL IF-ELSE & SWITCH
 (eval-program
