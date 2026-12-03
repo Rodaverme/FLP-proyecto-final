@@ -133,6 +133,19 @@
     (despues-separador () fin-con-separador)
     (despues-separador (expresion resto-cuerpo-control) siguiente-exp-control)
 
+    ;; Punto 2.3: instancias SAT en FNC y primitiva solve.
+    (factor (instancia-sat) sat-exp)
+    (factor ("solve" "(" expresion ")") solve-exp)
+
+    (instancia-sat
+     ("FNC" numero "(" clausula-sat (arbno "and" clausula-sat) ")")
+     una-instancia-sat)
+    (clausula-sat
+     ("(" literal-sat (arbno "or" literal-sat) ")")
+     una-clausula-sat)
+    (literal-sat (numero) literal-positivo)
+    (literal-sat ("-" numero) literal-negativo)
+
     ;; Secuenciación.
     (factor
      ("BLOCK" "{" expresion ";" (arbno expresion ";") "}")
@@ -179,6 +192,13 @@
    (params (list-of parametro?))
    (cuerpo expresion?)
    (amb environment?)))
+
+;; Punto 2.3: valor expresado para instancias SAT.
+;; Cada clausula es una lista de enteros: positivo = variable, negativo = negacion.
+(define-datatype valor-sat valor-sat?
+  (sat-fnc
+   (num-vars integer?)
+   (clausulas (list-of (list-of integer?)))))
 
 ;; Cada variable en el ambiente almacena su tipo declarado, si es constante y una referencia (vector 1)
 (define-datatype celda celda?
@@ -543,6 +563,95 @@
             (eval-for condicion actualizacion cuerpo env valor)))
         ultimo)))
 
+;; ----------------------------- Punto 2.3: Instancias SAT -----------------------------
+
+(define entero-positivo?
+  (lambda (n)
+    (and (integer? n) (exact? n) (> n 0))))
+
+;; Verifica que el indice de una variable este entre 1 y n
+(define validar-indice
+  (lambda (indice n)
+    (if (and (entero-positivo? indice) (<= indice n))
+        indice
+        (eopl:error 'sat
+                    "Error: indice de variable ~s fuera del rango 1..~s" indice n))))
+
+;; Convierte un literal del arbol sintactico en un entero con signo
+(define literal->entero
+  (lambda (lit n)
+    (cases literal-sat lit
+      (literal-positivo (indice) (validar-indice indice n))
+      (literal-negativo (indice) (- (validar-indice indice n))))))
+
+(define clausula->lista
+  (lambda (clausula n)
+    (cases clausula-sat clausula
+      (una-clausula-sat (primero resto)
+        (map (lambda (lit) (literal->entero lit n))
+             (cons primero resto))))))
+
+;; Construye el valor SAT a partir del arbol sintactico
+(define construir-sat
+  (lambda (instancia)
+    (cases instancia-sat instancia
+      (una-instancia-sat (n primera resto)
+        (if (entero-positivo? n)
+            (sat-fnc n (map (lambda (c) (clausula->lista c n))
+                            (cons primera resto)))
+            (eopl:error 'sat
+                        "Error: el numero de variables debe ser un entero positivo: ~s" n))))))
+
+;; Un literal positivo toma el valor de su variable; uno negativo, el contrario
+(define literal-verdadero?
+  (lambda (lit asignacion)
+    (if (> lit 0)
+        (list-ref asignacion (- lit 1))
+        (not (list-ref asignacion (- (- lit) 1))))))
+
+;; Una clausula es verdadera si al menos un literal es verdadero (or)
+(define clausula-verdadera?
+  (lambda (clausula asignacion)
+    (cond
+      ((null? clausula) #f)
+      ((literal-verdadero? (car clausula) asignacion) #t)
+      (else (clausula-verdadera? (cdr clausula) asignacion)))))
+
+;; La instancia es verdadera si todas sus clausulas son verdaderas (and)
+(define todas-verdaderas?
+  (lambda (clausulas asignacion)
+    (cond
+      ((null? clausulas) #t)
+      ((clausula-verdadera? (car clausulas) asignacion)
+       (todas-verdaderas? (cdr clausulas) asignacion))
+      (else #f))))
+
+;; Busqueda exhaustiva: prueba True y luego False para cada variable.
+;; Retorna la primera asignacion que satisface la formula, o #f si no hay ninguna.
+(define buscar-asignacion
+  (lambda (faltan invertida clausulas)
+    (if (zero? faltan)
+        (let ((asignacion (reverse invertida)))
+          (if (todas-verdaderas? clausulas asignacion)
+              asignacion
+              #f))
+        (let ((con-true (buscar-asignacion (- faltan 1) (cons #t invertida) clausulas)))
+          (if con-true
+              con-true
+              (buscar-asignacion (- faltan 1) (cons #f invertida) clausulas))))))
+
+;; Primitiva solve: solo recibe instancias SAT
+(define resolver-sat
+  (lambda (val)
+    (if (valor-sat? val)
+        (cases valor-sat val
+          (sat-fnc (n clausulas)
+            (let ((asignacion (buscar-asignacion n '() clausulas)))
+              (if asignacion
+                  (list 'satisfactible asignacion)
+                  (list 'insatisfactible '())))))
+        (eopl:error 'solve "Error: solve esperaba una instancia SAT y recibió ~s" val))))
+
 (define eval-factor
   (lambda (exp env)
     (cases factor exp
@@ -569,6 +678,9 @@
         (begin
           (eval-expression inicializacion env)
           (eval-for condicion actualizacion cuerpo env 0)))
+      ;; Punto 2.3
+      (sat-exp (instancia) (construir-sat instancia))
+      (solve-exp (e) (resolver-sat (eval-expression e env)))
       (print-exp (exps)
                  (let ((vals (map (lambda (e) (eval-expression e env)) exps)))
                    (for-each (lambda (v) (display v) (display " ")) vals)
@@ -815,3 +927,51 @@
        resultado;
      }
    } }"))
+
+;; ----------------------------- PRUEBAS PUNTO 2.3: SAT -----------------------------
+
+;; Ejemplos de las producciones nuevas con scan&parse
+(scan&parse "GLOBALS { sat x = FNC 2 ((1 or -2) and (2)); } PROGRAM { proc main() { x } }")
+(scan&parse "GLOBALS {} PROGRAM { proc main() { solve(FNC 1 ((-1))) } }")
+
+;; Ejemplo 1 del enunciado: satisfactible
+(eval-program
+ (scan&parse
+  "GLOBALS {
+     sat x = FNC 4 (
+       (1 or -2 or 3 or 4) and
+       (-2 or 3) and
+       (-1 or -2 or -3) and
+       (3 or 4) and
+       (2)
+     );
+   }
+   PROGRAM { proc main() { return solve(x) } }")) ; (satisfactible (#f #t #t #t))
+
+;; Ejemplo 2 del enunciado: insatisfactible
+(eval-program
+ (scan&parse
+  "GLOBALS { sat x = FNC 2 ((1 or 2) and (-1) and (-2)); }
+   PROGRAM { proc main() { return solve(x) } }")) ; (insatisfactible ())
+
+;; Instancia SAT como argumento y como valor de retorno
+(eval-program
+ (scan&parse
+  "GLOBALS {
+     proc crear = lambda () { return FNC 2 ((1) and (-2)) }
+     proc resolver = lambda (sat s) { return solve(s) }
+   }
+   PROGRAM { proc main() { resolver(crear()) } }")) ; (satisfactible (#t #f))
+
+;; Guardar el resultado en una variable void y reasignar una variable sat
+(eval-program
+ (scan&parse
+  "GLOBALS { sat x = FNC 1 ((1)); }
+   PROGRAM { proc main() {
+     LOCALS { void r = 0; } {
+       x -> FNC 1 ((1) and (-1));
+       r -> solve(x);
+       r;
+     }
+   } }")) ; (insatisfactible ())
+
