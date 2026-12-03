@@ -69,6 +69,8 @@
     (tipo-dato ("sat") tipo-sat)
     (tipo-dato ("list" "<" tipo-dato ">") tipo-list)
 
+    (tipo-dato ("vector" "<" tipo-dato ">") tipo-vector)
+
  
     (expresion ("return" expresion) return-exp)
     (expresion (comparacion resto-asignacion) operacion-exp)
@@ -105,6 +107,7 @@
     (factor ("(" expresion resto-parentesis ")") parentesis-exp)
     (resto-parentesis () es-agrupacion)
     (resto-parentesis ("," (separated-list expresion ",")) es-lista-lit)
+    (factor ("[" (separated-list expresion ",") "]") vector-lit-exp)
 
     
     (factor (identificador continuacion-id) id-o-llamada-exp)
@@ -128,6 +131,15 @@
     (factor ("append" "(" expresion "," expresion ")") list-append-exp)
     (factor ("ref-list" "(" expresion "," expresion ")") list-ref-exp)
     (factor ("length" "(" expresion ")") list-length-exp)
+
+
+    (factor ("vector?" "(" expresion ")") vec-pred-exp)
+    (factor ("make-vector" "(" expresion ")") vec-make-exp)
+    (factor ("ref-vector" "(" expresion "," expresion ")") vec-ref-exp)
+    (factor ("set-vector" "(" expresion "," expresion "," expresion ")") vec-set-exp)
+    (factor ("append-vector" "(" expresion "," expresion ")") vec-append-exp)
+    (factor ("delete-val-vector" "(" expresion "," expresion ")") vec-delete-exp)
+    (factor ("insert-val-vector" "(" expresion "," expresion "," expresion ")") vec-insert-exp)
 
  
     (factor ("if" "(" expresion ")" cuerpo-control "else" cuerpo-control)
@@ -193,26 +205,31 @@
 
 (define scheme-value? (lambda (v) #t))
 
-;; Tipo de dato para valores de procedimiento (Clausuras)
 (define-datatype procval procval?
   (cerradura
    (params (list-of parametro?))
    (cuerpo expresion?)
    (amb environment?)))
 
-;; TAD propio para Listas inmutables de LogicFusion (Commit 1)
+
 (define-datatype lf-list lf-list?
   (una-lf-list
    (elems list?)))
 
-;; Cada variable en el ambiente almacena su tipo declarado, si es constante y una referencia (vector 1)
+
+(define-datatype lf-vector lf-vector?
+  (un-lf-vector
+   (elem-tipo tipo-dato?)
+   (box vector?)))
+
+
 (define-datatype celda celda?
   (una-celda
    (tipo tipo-dato?)
    (constante? boolean?)
    (ref vector?)))
 
-;; Limpia las comillas que incluye el token string de SLLGEN
+
 (define limpiar-cadena
   (lambda (str)
     (substring str 1 (- (string-length str) 1))))
@@ -239,33 +256,70 @@
                  (and (lf-list? val)
                       (cases lf-list val
                         (una-lf-list (elems)
-                                     (todos-cumplen-tipo? subtipo elems))))))))
+                                     (todos-cumplen-tipo? subtipo elems)))))
+      
+      (tipo-vector (subtipo)
+                   (and (lf-vector? val)
+                        (cases lf-vector val
+                          (un-lf-vector (t box)
+                                        (todos-cumplen-tipo? subtipo (vector->list (vector-ref box 0))))))))))
 
+(define valor-defecto-tipo
+  (lambda (tipo)
+    (cases tipo-dato tipo
+      (tipo-int () 0)
+      (tipo-float () 0.0)
+      (tipo-string () "")
+      (tipo-bool () #f)
+      (tipo-void () 0)
+      (tipo-sat () #f)
+      (tipo-list (t) (una-lf-list '()))
+      (tipo-vector (t) (un-lf-vector t (vector (vector)))))))
+
+(define adaptar-valor-a-tipo
+  (lambda (tipo val)
+    (cases tipo-dato tipo
+      (tipo-vector (subtipo)
+                   (if (lf-vector? val)
+                       (cases lf-vector val
+                         (un-lf-vector (t-actual box)
+                                       (cases tipo-dato t-actual
+                                         (tipo-void ()
+                                                    (let* ((vec-actual (vector-ref box 0))
+                                                           (n (vector-length vec-actual)))
+                                                      (if (and (> n 0) (eqv? (vector-ref vec-actual 0) 'sin-inicializar))
+                                                          (un-lf-vector subtipo (vector (make-vector n (valor-defecto-tipo subtipo))))
+                                                          (un-lf-vector subtipo box))))
+                                         (else val))))
+                       val))
+      (else val))))
 
 (define crear-celda
-  (lambda (id tipo constante? val)
-    (if (tipo-valido? tipo val)
-        (una-celda tipo constante? (vector val))
-        (eopl:error 'validacion-tipos
-                    "Error de tipo al declarar '~s': se esperaba ~s pero se recibió ~s"
-                    id tipo val))))
+  (lambda (id tipo constante? val-raw)
+    (let ((val (adaptar-valor-a-tipo tipo val-raw)))
+      (if (tipo-valido? tipo val)
+          (una-celda tipo constante? (vector val))
+          (eopl:error 'validacion-tipos
+                      "Error de tipo al declarar '~s': se esperaba ~s pero se recibió ~s"
+                      id tipo val)))))
 
 
 (define asignar-celda!
-  (lambda (id cel nuevo-val)
+  (lambda (id cel nuevo-val-raw)
     (cases celda cel
       (una-celda (tipo constante? ref)
-                 (cond
-                   (constante?
-                    (eopl:error 'mutabilidad
-                                "Error: no se puede modificar la constante '~s'" id))
-                   ((not (tipo-valido? tipo nuevo-val))
-                    (eopl:error 'validacion-tipos
-                                "Error de tipo al modificar '~s': se esperaba ~s pero se recibió ~s"
-                                id tipo nuevo-val))
-                   (else
-                    (vector-set! ref 0 nuevo-val)
-                    nuevo-val))))))
+                 (let ((nuevo-val (adaptar-valor-a-tipo tipo nuevo-val-raw)))
+                   (cond
+                     (constante?
+                      (eopl:error 'mutabilidad
+                                  "Error: no se puede modificar la constante '~s'" id))
+                     ((not (tipo-valido? tipo nuevo-val))
+                      (eopl:error 'validacion-tipos
+                                  "Error de tipo al modificar '~s': se esperaba ~s pero se recibió ~s"
+                                  id tipo nuevo-val))
+                     (else
+                      (vector-set! ref 0 nuevo-val)
+                      nuevo-val)))))))
 
 
 (define-datatype environment environment?
@@ -322,7 +376,7 @@
 
 
 ; =========================================================================================================
-; 4.1 FUNCIONES AUXILIARES PARA LISTAS 
+; 4.1 FUNCIONES AUXILIARES PARA LISTAS Y VECTORES
 ; =========================================================================================================
 
 (define extraer-elems-lista
@@ -341,7 +395,42 @@
       ((string? e1) (string? e2))
       ((boolean? e1) (boolean? e2))
       ((lf-list? e1) (lf-list? e2))
+      ((lf-vector? e1) (lf-vector? e2))
       (else #t))))
+
+
+(define validar-indice-vector
+  (lambda (vec-scheme pos who)
+    (if (and (integer? pos) (exact? pos) (>= pos 0) (< pos (vector-length vec-scheme)))
+        #t
+        (eopl:error who "Índice fuera de rango (~s) para vector de longitud ~s"
+                    pos (vector-length vec-scheme)))))
+
+(define vector-insertar-pos
+  (lambda (v pos val)
+    (let* ((n (vector-length v))
+           (nuevo (make-vector (+ n 1) #f)))
+      (let loop ((i 0) (j 0))
+        (cond
+          ((= j (+ n 1)) nuevo)
+          ((= j pos)
+           (vector-set! nuevo j val)
+           (loop i (+ j 1)))
+          (else
+           (vector-set! nuevo j (vector-ref v i))
+           (loop (+ i 1) (+ j 1))))))))
+
+(define vector-eliminar-pos
+  (lambda (v pos)
+    (let* ((n (vector-length v))
+           (nuevo (make-vector (- n 1) #f)))
+      (let loop ((i 0) (j 0))
+        (cond
+          ((= i n) nuevo)
+          ((= i pos) (loop (+ i 1) j))
+          (else
+           (vector-set! nuevo j (vector-ref v i))
+           (loop (+ i 1) (+ j 1))))))))
 
 
 ; =========================================================================================================
@@ -616,7 +705,7 @@
               (- v)
               (eopl:error 'aritmetica "El signo menos requiere un número: ~s" v))))
 
-      ;; Paréntesis: agrupación (e) o literal de lista (e1, e2, ...)
+
       (parentesis-exp (primera resto)
         (cases resto-parentesis resto
           (es-agrupacion () (eval-expression primera env))
@@ -625,7 +714,12 @@
                          (cons (eval-expression primera env)
                                (map (lambda (e) (eval-expression e env)) demas))))))
 
-      ;; ---------------- Cadenas ----------------
+
+      (vector-lit-exp (exps)
+        (un-lf-vector (tipo-void)
+                      (vector (list->vector (map (lambda (e) (eval-expression e env)) exps)))))
+
+   
       (str-longitud-exp (exp-str)
         (let ((s (eval-expression exp-str env)))
           (if (string? s)
@@ -639,7 +733,7 @@
               (string-append s1 s2)
               (eopl:error 'concatenar "Se esperaban dos cadenas, se recibió: ~s y ~s" s1 s2))))
 
-      ;; ---------------- Listas - Adendo 5 ----------------
+     
       (list-empty-exp () (una-lf-list '()))
 
       (list-is-empty-exp (exp-lst)
@@ -684,7 +778,87 @@
       (list-length-exp (exp-lst)
         (length (extraer-elems-lista (eval-expression exp-lst env) 'length)))
 
-      ;; ---------------- Estructuras de Control y Ciclos ----------------
+     
+      (vec-pred-exp (exp-x)
+        (lf-vector? (eval-expression exp-x env)))
+
+      (vec-make-exp (exp-n)
+        (let ((n (eval-expression exp-n env)))
+          (if (and (integer? n) (exact? n) (>= n 0))
+              (un-lf-vector (tipo-void) (vector (make-vector n 'sin-inicializar)))
+              (eopl:error 'make-vector "El tamaño debe ser un entero no negativo: ~s" n))))
+
+      (vec-ref-exp (exp-vec exp-pos)
+        (let ((v (eval-expression exp-vec env))
+              (pos (eval-expression exp-pos env)))
+          (if (lf-vector? v)
+              (cases lf-vector v
+                (un-lf-vector (t box)
+                              (let ((vec-s (vector-ref box 0)))
+                                (validar-indice-vector vec-s pos 'ref-vector)
+                                (vector-ref vec-s pos))))
+              (eopl:error 'ref-vector "Se esperaba un vector, se recibió: ~s" v))))
+
+      (vec-set-exp (exp-vec exp-pos exp-val)
+        (let ((v (eval-expression exp-vec env))
+              (pos (eval-expression exp-pos env))
+              (val (eval-expression exp-val env)))
+          (if (lf-vector? v)
+              (cases lf-vector v
+                (un-lf-vector (t box)
+                              (let ((vec-s (vector-ref box 0)))
+                                (validar-indice-vector vec-s pos 'set-vector)
+                                (if (tipo-valido? t val)
+                                    (begin (vector-set! vec-s pos val) v)
+                                    (eopl:error 'set-vector "Tipo inválido ~s para vector ~s" val t)))))
+              (eopl:error 'set-vector "Se esperaba un vector, se recibió: ~s" v))))
+
+      (vec-append-exp (exp-vec exp-val)
+        (let ((v (eval-expression exp-vec env))
+              (val (eval-expression exp-val env)))
+          (if (lf-vector? v)
+              (cases lf-vector v
+                (un-lf-vector (t box)
+                              (let* ((vec-s (vector-ref box 0))
+                                     (n (vector-length vec-s)))
+                                (if (tipo-valido? t val)
+                                    (begin
+                                      (vector-set! box 0 (vector-insertar-pos vec-s n val))
+                                      v)
+                                    (eopl:error 'append-vector "Tipo inválido ~s para vector ~s" val t)))))
+              (eopl:error 'append-vector "Se esperaba un vector, se recibió: ~s" v))))
+
+      (vec-delete-exp (exp-vec exp-pos)
+        (let ((v (eval-expression exp-vec env))
+              (pos (eval-expression exp-pos env)))
+          (if (lf-vector? v)
+              (cases lf-vector v
+                (un-lf-vector (t box)
+                              (let ((vec-s (vector-ref box 0)))
+                                (validar-indice-vector vec-s pos 'delete-val-vector)
+                                (vector-set! box 0 (vector-eliminar-pos vec-s pos))
+                                v)))
+              (eopl:error 'delete-val-vector "Se esperaba un vector, se recibió: ~s" v))))
+
+      (vec-insert-exp (exp-vec exp-pos exp-val)
+        (let ((v (eval-expression exp-vec env))
+              (pos (eval-expression exp-pos env))
+              (val (eval-expression exp-val env)))
+          (if (lf-vector? v)
+              (cases lf-vector v
+                (un-lf-vector (t box)
+                              (let* ((vec-s (vector-ref box 0))
+                                     (n (vector-length vec-s)))
+                                (if (not (and (integer? pos) (exact? pos) (>= pos 0) (<= pos n)))
+                                    (eopl:error 'insert-val-vector "Posición inválida ~s en vector de longitud ~s" pos n)
+                                    (if (tipo-valido? t val)
+                                        (begin
+                                          (vector-set! box 0 (vector-insertar-pos vec-s pos val))
+                                          v)
+                                        (eopl:error 'insert-val-vector "Tipo inválido ~s para vector ~s" val t))))))
+              (eopl:error 'insert-val-vector "Se esperaba un vector, se recibió: ~s" v))))
+
+     
       (if-exp (condicion rama-verdadera rama-falsa)
         (if (condicion-verdadera? (eval-expression condicion env))
             (eval-cuerpo-control rama-verdadera env)
@@ -811,7 +985,7 @@
      }
    }"))
 
-;; Prueba 6 (Commit 1 - Cadenas: longitud y concatenar) -> Debe retornar "LogicFusion OK"
+;; Prueba 6 Cadenas: longitud y concatenar -> Debe retornar "LogicFusion OK"
 (eval-program
  (scan&parse
   "GLOBALS {
@@ -845,6 +1019,24 @@
      }
    }"))
 
+;; Prueba 8 -> Debe retornar 50
+(eval-program
+ (scan&parse
+  "GLOBALS {
+     vector<int> v = [10, 20, 30];
+   }
+   PROGRAM {
+     proc main() {
+       return BLOCK {
+         set-vector(v, 1, 50);
+         append-vector(v, 40);
+         insert-val-vector(v, 1, 5);
+         delete-val-vector(v, 1);
+         ref-vector(v, 1);
+       }
+     }
+   }"))
+
 ;; Ejemplos de cada producción usando scan&parse (Requisito rúbrica)
 (scan&parse "GLOBALS { int x = 1; } PROGRAM { proc main() { x } }")
 (scan&parse "GLOBALS { float y = 2.5; } PROGRAM { proc main() { y } }")
@@ -857,6 +1049,8 @@
 (scan&parse "GLOBALS { } PROGRAM { proc main() { LOCALS { int z = 5; } { z -> 8; z; } } }")
 (scan&parse "GLOBALS { string s = \"abc\"; } PROGRAM { proc main() { concatenar(s, \"def\") } }")
 (scan&parse "GLOBALS { list<int> l = (1, 2, 3); } PROGRAM { proc main() { make-list(0, empty) } }")
+;; Ejemplo de producción de vectores con scan&parse
+(scan&parse "GLOBALS { vector<int> v = [1, 2, 3]; } PROGRAM { proc main() { make-vector(4) } }")
 
 ;; Pruebas de operaciones aritméticas y relacionales.
 (scan&parse "GLOBALS {} PROGRAM { proc main() { 2+3*4 } }")
