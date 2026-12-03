@@ -75,7 +75,7 @@
     (resto-asignacion () sin-asignacion)
     (resto-asignacion ("->" expresion) con-asignacion)
 
-    ;; Comparaciones: una comparación opcional por expresión.
+    ;; Comparaciones.
     (comparacion (suma resto-comparacion) comparacion-exp)
     (resto-comparacion () sin-comparacion)
     (resto-comparacion (operador-rel suma) con-comparacion)
@@ -86,7 +86,7 @@
     (operador-rel (">=") mayor-igual-op)
     (operador-rel ("<=") menor-igual-op)
 
-    ;; Suma y resta tienen menor precedencia que multiplicación y división.
+    ;; Suma, resta, multiplicación y división.
     (suma (producto (arbno operador-suma producto)) suma-exp)
     (operador-suma ("+") mas-op)
     (operador-suma ("-") menos-op)
@@ -94,7 +94,7 @@
     (operador-producto ("*") mult-op)
     (operador-producto ("/") div-op)
 
-    ;; Las expresiones base ahora se reconocen como factores.
+    ;; Expresiones base.
     (factor (numero) numero-lit)
     (factor (cadena-lit) texto-lit)
     (factor ("True") bool-true)
@@ -109,11 +109,11 @@
 
     (factor ("print" "(" (separated-list expresion ",") ")") print-exp)
 
-    ;; Condicional if-else. Cada rama tiene un cuerpo de control no vacío.
+    ;; Condicional if-else.
     (factor ("if" "(" expresion ")" cuerpo-control "else" cuerpo-control)
             if-exp)
 
-    ;; Switch: al menos un case y un default obligatorio.
+    ;; Switch.
     (factor ("switch" expresion "{" caso-switch (arbno caso-switch)
              "default" ":" cuerpo-control "}") switch-exp)
     (caso-switch ("case" expresion ":" cuerpo-control) un-caso-switch)
@@ -121,15 +121,19 @@
     ;; Ciclo while.
     (factor ("while" "(" expresion ")" cuerpo-control) while-exp)
 
-    ;; Cuerpo de control: expresiones separadas por ; con ; final opcional.
-    ;; Se factoriza el separador para evitar conflictos LL(1).
+    ;; Ciclo for.
+    (factor
+     ("for" "(" expresion ";" expresion ";" expresion ")" cuerpo-control)
+     for-exp)
+
+    ;; Cuerpo de control.
     (cuerpo-control ("{" expresion resto-cuerpo-control "}") un-cuerpo-control)
     (resto-cuerpo-control () fin-cuerpo-control)
     (resto-cuerpo-control (";" despues-separador) separador-control)
     (despues-separador () fin-con-separador)
     (despues-separador (expresion resto-cuerpo-control) siguiente-exp-control)
 
-    ;; Secuenciación: BLOCK y LOCALS (sin cambios en su sintaxis).
+    ;; Secuenciación.
     (factor
      ("BLOCK" "{" expresion ";" (arbno expresion ";") "}")
      block-exp)
@@ -340,8 +344,6 @@
                               (let* ((val (eval-expression exp env))
                                      (cel (crear-celda id tipo #t val)))
                                 (extend-env (list id) (list cel) env)))
-                  ;; Soporta recursión por defecto: la celda se crea antes de cerrar el ambiente
-                  ;; y luego se muta su vector interno con la clausura que ya incluye el nuevo-env.
                   (decl-proc (id params cuerpo)
                              (let* ((cel-proc (una-celda (tipo-void) #t (vector 'placeholder)))
                                     (env-con-proc (extend-env (list id) (list cel-proc) env))
@@ -360,7 +362,6 @@
                    (let ((global-env (eval-declaraciones decls-globales (empty-env))))
                      (eval-expression exp-main global-env))))))
 
-;; Comprueba que el lado izquierdo de -> sea un identificador simple.
 (define id-asignable
   (lambda (comp)
     (cases comparacion comp
@@ -397,7 +398,6 @@
                   (eopl:error 'asignacion
                               "El lado izquierdo de -> debe ser una variable")))))))))
 
-;; Evalúa operaciones del mismo nivel de izquierda a derecha.
 (define eval-operaciones
   (lambda (acumulado ops restantes env evaluar aplicar)
     (if (null? ops)
@@ -431,8 +431,6 @@
           (if (zero? b)
               (eopl:error 'aritmetica "División por cero")
               (let ((r (/ a b)))
-                ;; Un cociente entero exacto sigue siendo int;
-                ;; un cociente fraccionario exacto se convierte en float.
                 (if (and (exact? r) (not (integer? r)))
                     (* 1.0 r)
                     r))))))))
@@ -451,8 +449,6 @@
         (eval-operaciones (eval-factor primero env) ops restantes
                           env eval-factor aplicar-producto)))))
 
-;; Las comparaciones entre booleanos usan False=0 y True=1 internamente.
-;; Se conserva #t/#f como resultado de tipo bool.
 (define aplicar-relacional
   (lambda (op a b)
     (cond
@@ -479,7 +475,6 @@
             (con-comparacion (op derecha)
               (aplicar-relacional op a (eval-suma derecha env)))))))))
 
-;; Interpreta condiciones booleanas y numéricas de LogicFusion.
 (define condicion-verdadera?
   (lambda (valor)
     (cond
@@ -490,7 +485,6 @@
                    "Se esperaba un booleano o numero: ~s"
                    valor)))))
 
-;; Evalúa un cuerpo de control en el ambiente actual.
 (define eval-cuerpo-control
   (lambda (cuerpo env)
     (cases cuerpo-control cuerpo
@@ -499,7 +493,6 @@
                                    (eval-expression primera env)
                                    env)))))
 
-;; Recorre las expresiones del cuerpo y conserva el último resultado.
 (define eval-resto-cuerpo-control
   (lambda (resto valor env)
     (cases resto-cuerpo-control resto
@@ -512,7 +505,6 @@
                                        (eval-expression exp env)
                                        env)))))))
 
-;; Compara valores primitivos sin cambiar el operador == del lenguaje.
 (define coinciden-switch?
   (lambda (a b)
     (cond
@@ -521,7 +513,6 @@
       ((and (boolean? a) (boolean? b)) (aplicar-relacional (igual-op) a b))
       (else #f))))
 
-;; Busca la primera coincidencia y evalúa únicamente su cuerpo.
 (define eval-casos-switch
   (lambda (valor casos defecto env)
     (if (null? casos)
@@ -532,7 +523,6 @@
                 (eval-cuerpo-control cuerpo env)
                 (eval-casos-switch valor (cdr casos) defecto env)))))))
 
-;; Evalúa el ciclo while mediante recursión.
 (define eval-while
   (lambda (condicion cuerpo env ultimo)
     (if (condicion-verdadera?
@@ -543,7 +533,16 @@
                     (eval-cuerpo-control cuerpo env))
         ultimo)))
 
-;; Evaluación de los factores: reutiliza los casos anteriores.
+(define eval-for
+  (lambda (condicion actualizacion cuerpo env ultimo)
+    (if (condicion-verdadera?
+          (eval-expression condicion env))
+        (let ((valor (eval-cuerpo-control cuerpo env)))
+          (begin
+            (eval-expression actualizacion env)
+            (eval-for condicion actualizacion cuerpo env valor)))
+        ultimo)))
+
 (define eval-factor
   (lambda (exp env)
     (cases factor exp
@@ -566,6 +565,10 @@
           (eval-casos-switch valor (cons primero resto) defecto env)))
       (while-exp (condicion cuerpo)
         (eval-while condicion cuerpo env 0))
+      (for-exp (inicializacion condicion actualizacion cuerpo)
+        (begin
+          (eval-expression inicializacion env)
+          (eval-for condicion actualizacion cuerpo env 0)))
       (print-exp (exps)
                  (let ((vals (map (lambda (e) (eval-expression e env)) exps)))
                    (for-each (lambda (v) (display v) (display " ")) vals)
@@ -760,8 +763,8 @@
      }
    } }")) ; "Detente"
 
-;; Ejemplo de ciclo while.
-(eval-program
+;; Ejemplo de ciclo while (Pegar en la consola el contenido depsues de #;).
+#;(eval-program
  (scan&parse
   "GLOBALS {
     int contador = 0;
@@ -777,3 +780,38 @@
           }
       }
   }"))
+
+;; Ejemplo de ciclo while (Pegar en la consola el contenido depsues de #;).
+#;(eval-program
+ (scan&parse
+  "GLOBALS {
+    int i = 0;
+    int suma = 0;
+  }
+  PROGRAM {
+      proc main() {
+          return BLOCK {
+              for (i -> 1; i <= 5; i -> i+1) {
+                  print(\"Iteracion:\", i);
+                  suma -> suma+i;
+              };
+              suma;
+          }
+      }
+  }"))
+
+;; Factorial iterativo usando for.
+(eval-program
+ (scan&parse
+  "GLOBALS {}
+   PROGRAM { proc main() {
+     return LOCALS {
+       int resultado = 1;
+       int i = 0;
+     } {
+       for (i -> 1; i <= 5; i -> i+1) {
+         resultado -> resultado*i;
+       };
+       resultado;
+     }
+   } }"))
