@@ -4,10 +4,10 @@
 ;; Jean Carlo Sanchez Parra - 202610123
 ;; Jean Carlo Castañeda Trujillo - 202610106
 ;; Andres Mauricio Muñoz Garcia - 202610104
-;; (Agregar los demás integrantes del grupo LogicFusion)
+;; Ronald David Vera Menesez - 202610127
 
 ; =========================================================================================================
-; 1. ESPECIFICACIÓN LÉXICA (Adaptada del Taller 3 para LogicFusion)
+; 1. ESPECIFICACIÓN LÉXICA 
 ; =========================================================================================================
 
 (define scanner-logicfusion
@@ -16,17 +16,17 @@
     (comment
      ("%" (arbno (not #\newline))) skip)
     
-    ;; Cadenas delimitadas por comillas dobles (permite espacios y caracteres internos)
+    
     (cadena-lit
      ("\"" (arbno (not #\")) "\"") string)
     
-    ;; Números enteros y flotantes sin signo; el menos se reconoce en la gramática
+  
     (numero
      (digit (arbno digit)) number)
     (numero
      (digit (arbno digit) "." digit (arbno digit)) number)
     
-    ;; Identificadores: comienzan con letra, seguidos de letras, dígitos, '_' o '?' (ej. docente?)
+   
     (identificador
      (letter (arbno (or letter digit "_" "?"))) symbol)))
 
@@ -36,13 +36,13 @@
 ; =========================================================================================================
 
 (define grammar-logicfusion
-  '(;; Estructura principal del programa
+  '(
     (programa
      ("GLOBALS" "{" (arbno declaracion) "}"
       "PROGRAM" "{" "proc" "main" "(" ")" "{" expresion "}" "}")
      un-programa)
 
-    ;; Declaración de variables mutables e inmutables (const)y procedimientos (proc)
+
     (declaracion
      (tipo-dato identificador "=" expresion ";")
      decl-var)
@@ -51,31 +51,31 @@
      ("const" tipo-dato identificador "=" expresion ";")
      decl-const)
 
-    ;; Declaración de funciones/procedimientos (soportan recursión por defecto)
+
     (declaracion
      ("proc" identificador "=" "lambda" "(" (separated-list parametro ",") ")" "{" expresion "}")
      decl-proc)
 
-    ;; Parámetros tipados para las funciones
     (parametro
      (tipo-dato identificador)
      un-parametro)
 
-    ;; Tipos de datos primitivos (y espacio listo para sat / compuestos)
+
     (tipo-dato ("int") tipo-int)
     (tipo-dato ("float") tipo-float)
     (tipo-dato ("string") tipo-string)
     (tipo-dato ("bool") tipo-bool)
     (tipo-dato ("void") tipo-void)
     (tipo-dato ("sat") tipo-sat)
+    (tipo-dato ("list" "<" tipo-dato ">") tipo-list)
 
-    ;; La asignación y el return tienen menor precedencia que las operaciones.
+ 
     (expresion ("return" expresion) return-exp)
     (expresion (comparacion resto-asignacion) operacion-exp)
     (resto-asignacion () sin-asignacion)
     (resto-asignacion ("->" expresion) con-asignacion)
 
-    ;; Comparaciones.
+
     (comparacion (suma resto-comparacion) comparacion-exp)
     (resto-comparacion () sin-comparacion)
     (resto-comparacion (operador-rel suma) con-comparacion)
@@ -86,7 +86,7 @@
     (operador-rel (">=") mayor-igual-op)
     (operador-rel ("<=") menor-igual-op)
 
-    ;; Suma, resta, multiplicación y división.
+
     (suma (producto (arbno operador-suma producto)) suma-exp)
     (operador-suma ("+") mas-op)
     (operador-suma ("-") menos-op)
@@ -94,46 +94,66 @@
     (operador-producto ("*") mult-op)
     (operador-producto ("/") div-op)
 
-    ;; Expresiones base.
+
     (factor (numero) numero-lit)
     (factor (cadena-lit) texto-lit)
     (factor ("True") bool-true)
     (factor ("False") bool-false)
     (factor ("-" factor) negativo-exp)
-    (factor ("(" expresion ")") agrupacion-exp)
 
-    ;; Lectura de variable o llamada a procedimiento.
+   
+    (factor ("(" expresion resto-parentesis ")") parentesis-exp)
+    (resto-parentesis () es-agrupacion)
+    (resto-parentesis ("," (separated-list expresion ",")) es-lista-lit)
+
+    
     (factor (identificador continuacion-id) id-o-llamada-exp)
     (continuacion-id () sin-llamada)
     (continuacion-id ("(" (separated-list expresion ",") ")") con-llamada)
 
+    
     (factor ("print" "(" (separated-list expresion ",") ")") print-exp)
 
-    ;; Condicional if-else.
+  
+    (factor ("longitud" "(" expresion ")") str-longitud-exp)
+    (factor ("concatenar" "(" expresion "," expresion ")") str-concatenar-exp)
+
+   
+    (factor ("empty") list-empty-exp)
+    (factor ("empty?" "(" expresion ")") list-is-empty-exp)
+    (factor ("make-list" "(" expresion "," expresion ")") list-make-exp)
+    (factor ("list?" "(" expresion ")") list-pred-exp)
+    (factor ("head" "(" expresion ")") list-head-exp)
+    (factor ("tail" "(" expresion ")") list-tail-exp)
+    (factor ("append" "(" expresion "," expresion ")") list-append-exp)
+    (factor ("ref-list" "(" expresion "," expresion ")") list-ref-exp)
+    (factor ("length" "(" expresion ")") list-length-exp)
+
+ 
     (factor ("if" "(" expresion ")" cuerpo-control "else" cuerpo-control)
             if-exp)
 
-    ;; Switch.
+   
     (factor ("switch" expresion "{" caso-switch (arbno caso-switch)
              "default" ":" cuerpo-control "}") switch-exp)
     (caso-switch ("case" expresion ":" cuerpo-control) un-caso-switch)
 
-    ;; Ciclo while.
+
     (factor ("while" "(" expresion ")" cuerpo-control) while-exp)
 
-    ;; Ciclo for.
+ 
     (factor
      ("for" "(" expresion ";" expresion ";" expresion ")" cuerpo-control)
      for-exp)
 
-    ;; Cuerpo de control.
+
     (cuerpo-control ("{" expresion resto-cuerpo-control "}") un-cuerpo-control)
     (resto-cuerpo-control () fin-cuerpo-control)
     (resto-cuerpo-control (";" despues-separador) separador-control)
     (despues-separador () fin-con-separador)
     (despues-separador (expresion resto-cuerpo-control) siguiente-exp-control)
 
-    ;; Secuenciación.
+
     (factor
      ("BLOCK" "{" expresion ";" (arbno expresion ";") "}")
      block-exp)
@@ -168,7 +188,7 @@
 
 
 ; =========================================================================================================
-; 4. CELDAS MUTABLES, AMBIENTES Y VALIDACIÓN PARCIAL DE TIPOS
+; 4. CELDAS MUTABLES, LISTAS, AMBIENTES Y VALIDACIÓN PARCIAL DE TIPOS
 ; =========================================================================================================
 
 (define scheme-value? (lambda (v) #t))
@@ -179,6 +199,11 @@
    (params (list-of parametro?))
    (cuerpo expresion?)
    (amb environment?)))
+
+;; TAD propio para Listas inmutables de LogicFusion (Commit 1)
+(define-datatype lf-list lf-list?
+  (una-lf-list
+   (elems list?)))
 
 ;; Cada variable en el ambiente almacena su tipo declarado, si es constante y una referencia (vector 1)
 (define-datatype celda celda?
@@ -192,18 +217,31 @@
   (lambda (str)
     (substring str 1 (- (string-length str) 1))))
 
-;; Verifica si un valor evaluado coincide con el tipo-dato declarado
+
+(define todos-cumplen-tipo?
+  (lambda (tipo elems)
+    (cond
+      ((null? elems) #t)
+      ((tipo-valido? tipo (car elems))
+       (todos-cumplen-tipo? tipo (cdr elems)))
+      (else #f))))
+
 (define tipo-valido?
   (lambda (tipo val)
     (cases tipo-dato tipo
-      (tipo-void () #t) ; void acepta cualquier valor sin restricción
+      (tipo-void () #t)
       (tipo-int () (and (integer? val) (exact? val)))
       (tipo-float () (and (real? val) (not (and (integer? val) (exact? val)))))
       (tipo-string () (string? val))
       (tipo-bool () (boolean? val))
-      (tipo-sat () #t)))) ; Se validará al integrar el punto 2.3 (FNC)
+      (tipo-sat () #t) 
+      (tipo-list (subtipo)
+                 (and (lf-list? val)
+                      (cases lf-list val
+                        (una-lf-list (elems)
+                                     (todos-cumplen-tipo? subtipo elems))))))))
 
-;; Construye una celda validando el tipo inicial
+
 (define crear-celda
   (lambda (id tipo constante? val)
     (if (tipo-valido? tipo val)
@@ -212,7 +250,7 @@
                     "Error de tipo al declarar '~s': se esperaba ~s pero se recibió ~s"
                     id tipo val))))
 
-;; Actualiza el valor de una celda existente (para usar con ->)
+
 (define asignar-celda!
   (lambda (id cel nuevo-val)
     (cases celda cel
@@ -229,7 +267,7 @@
                     (vector-set! ref 0 nuevo-val)
                     nuevo-val))))))
 
-;; TAD Environment (Reutilizado y adaptado del Taller 3)
+
 (define-datatype environment environment?
   (empty-env-record)
   (extended-env-record
@@ -244,7 +282,7 @@
   (lambda (syms celdas env)
     (extended-env-record syms celdas env)))
 
-;; Busca la celda asociada a un identificador en la cadena de ambientes
+
 (define buscar-celda
   (lambda (sym env)
     (cases environment env
@@ -256,14 +294,14 @@
                                  (list-ref celdas pos)
                                  (buscar-celda sym old-env)))))))
 
-;; Obtiene el valor desreferenciado de una variable
+
 (define apply-env
   (lambda (env sym)
     (cases celda (buscar-celda sym env)
       (una-celda (tipo constante? ref)
                  (vector-ref ref 0)))))
 
-;; Modifica el valor de una variable existente en el ambiente
+
 (define set-var-env!
   (lambda (env sym nuevo-val)
     (asignar-celda! sym (buscar-celda sym env) nuevo-val)))
@@ -284,10 +322,33 @@
 
 
 ; =========================================================================================================
+; 4.1 FUNCIONES AUXILIARES PARA LISTAS 
+; =========================================================================================================
+
+(define extraer-elems-lista
+  (lambda (lst who)
+    (if (lf-list? lst)
+        (cases lf-list lst
+          (una-lf-list (elems) elems))
+        (eopl:error who "Se esperaba una lista, pero se recibió: ~s" lst))))
+
+(define tipos-homogeneos-lista?
+  (lambda (e1 e2)
+    (cond
+      ((and (integer? e1) (exact? e1)) (and (integer? e2) (exact? e2)))
+      ((and (real? e1) (not (and (integer? e1) (exact? e1))))
+       (and (real? e2) (not (and (integer? e2) (exact? e2)))))
+      ((string? e1) (string? e2))
+      ((boolean? e1) (boolean? e2))
+      ((lf-list? e1) (lf-list? e2))
+      (else #t))))
+
+
+; =========================================================================================================
 ; 5. EVALUADOR DE PROGRAMA, DECLARACIONES Y EXPRESIONES
 ; =========================================================================================================
 
-;; Evalúa una secuencia no vacía de expresiones y retorna el valor de la última
+
 (define eval-secuencia
   (lambda (primera-exp resto-exps env)
     (let ((val (eval-expression primera-exp env)))
@@ -295,7 +356,7 @@
           val
           (eval-secuencia (car resto-exps) (cdr resto-exps) env)))))
 
-;; Construye las celdas de los argumentos validando sus tipos y aplicando paso por valor
+
 (define construir-celdas-params
   (lambda (params args)
     (cond
@@ -316,7 +377,6 @@
              (un-parametro (tipo id) id)))
          params)))
 
-;; Aplica un procedimiento (clausura) a una lista de valores evaluados
 (define apply-procedure
   (lambda (proc args)
     (if (procval? proc)
@@ -555,7 +615,76 @@
           (if (real? v)
               (- v)
               (eopl:error 'aritmetica "El signo menos requiere un número: ~s" v))))
-      (agrupacion-exp (e) (eval-expression e env))
+
+      ;; Paréntesis: agrupación (e) o literal de lista (e1, e2, ...)
+      (parentesis-exp (primera resto)
+        (cases resto-parentesis resto
+          (es-agrupacion () (eval-expression primera env))
+          (es-lista-lit (demas)
+                        (una-lf-list
+                         (cons (eval-expression primera env)
+                               (map (lambda (e) (eval-expression e env)) demas))))))
+
+      ;; ---------------- Cadenas ----------------
+      (str-longitud-exp (exp-str)
+        (let ((s (eval-expression exp-str env)))
+          (if (string? s)
+              (string-length s)
+              (eopl:error 'longitud "Se esperaba una cadena, se recibió: ~s" s))))
+
+      (str-concatenar-exp (exp-s1 exp-s2)
+        (let ((s1 (eval-expression exp-s1 env))
+              (s2 (eval-expression exp-s2 env)))
+          (if (and (string? s1) (string? s2))
+              (string-append s1 s2)
+              (eopl:error 'concatenar "Se esperaban dos cadenas, se recibió: ~s y ~s" s1 s2))))
+
+      ;; ---------------- Listas - Adendo 5 ----------------
+      (list-empty-exp () (una-lf-list '()))
+
+      (list-is-empty-exp (exp-lst)
+        (null? (extraer-elems-lista (eval-expression exp-lst env) 'empty?)))
+
+      (list-make-exp (exp-elem exp-lst)
+        (let* ((elem (eval-expression exp-elem env))
+               (elems (extraer-elems-lista (eval-expression exp-lst env) 'make-list)))
+          (if (or (null? elems) (tipos-homogeneos-lista? elem (car elems)))
+              (una-lf-list (cons elem elems))
+              (eopl:error 'make-list "El elemento ~s no coincide con el tipo de la lista ~s" elem elems))))
+
+      (list-pred-exp (exp-x)
+        (lf-list? (eval-expression exp-x env)))
+
+      (list-head-exp (exp-lst)
+        (let ((elems (extraer-elems-lista (eval-expression exp-lst env) 'head)))
+          (if (null? elems)
+              (eopl:error 'head "No se puede obtener head de una lista vacía")
+              (car elems))))
+
+      (list-tail-exp (exp-lst)
+        (let ((elems (extraer-elems-lista (eval-expression exp-lst env) 'tail)))
+          (if (null? elems)
+              (eopl:error 'tail "No se puede obtener tail de una lista vacía")
+              (una-lf-list (cdr elems)))))
+
+      (list-append-exp (exp-l1 exp-l2)
+        (let ((e1 (extraer-elems-lista (eval-expression exp-l1 env) 'append))
+              (e2 (extraer-elems-lista (eval-expression exp-l2 env) 'append)))
+          (if (or (null? e1) (null? e2) (tipos-homogeneos-lista? (car e1) (car e2)))
+              (una-lf-list (append e1 e2))
+              (eopl:error 'append "Las listas deben contener elementos del mismo tipo"))))
+
+      (list-ref-exp (exp-lst exp-pos)
+        (let ((elems (extraer-elems-lista (eval-expression exp-lst env) 'ref-list))
+              (pos (eval-expression exp-pos env)))
+          (if (and (integer? pos) (exact? pos) (>= pos 0) (< pos (length elems)))
+              (list-ref elems pos)
+              (eopl:error 'ref-list "Índice fuera de rango (~s) para lista de longitud ~s" pos (length elems)))))
+
+      (list-length-exp (exp-lst)
+        (length (extraer-elems-lista (eval-expression exp-lst env) 'length)))
+
+      ;; ---------------- Estructuras de Control y Ciclos ----------------
       (if-exp (condicion rama-verdadera rama-falsa)
         (if (condicion-verdadera? (eval-expression condicion env))
             (eval-cuerpo-control rama-verdadera env)
@@ -587,8 +716,9 @@
                   (args-vals (map (lambda (e) (eval-expression e env)) args-exps)))
               (apply-procedure proc args-vals))))))))
 
+
 ; =========================================================================================================
-; 6. PRUEBAS CON SCAN&PARSE (Requisito de la rúbrica)
+; 6. PRUEBAS CON SCAN&PARSE (Requisito de la rúbrica) - Cualquier uso de (interpretador) ajustar sin "\"
 ; =========================================================================================================
 
 ;; Prueba 1: Declaraciones válidas de primitivos, const y void -> Debe retornar #t
@@ -681,6 +811,40 @@
      }
    }"))
 
+;; Prueba 6 (Commit 1 - Cadenas: longitud y concatenar) -> Debe retornar "LogicFusion OK"
+(eval-program
+ (scan&parse
+  "GLOBALS {
+     string lang = \"LogicFusion\";
+   }
+   PROGRAM {
+     proc main() {
+       return LOCALS {
+         int tam = longitud(lang);
+       } {
+         concatenar(lang, \" OK\");
+       }
+     }
+   }"))
+
+;; Prueba 7 ( Listas inmutables: Adendo 5) -> Debe retornar 30
+(eval-program
+ (scan&parse
+  "GLOBALS {
+     list<int> nums1 = (10, 20);
+     list<int> nums2 = (30, 40);
+   }
+   PROGRAM {
+     proc main() {
+       return LOCALS {
+         list<int> unida = append(nums1, nums2);
+         list<int> conCero = make-list(0, unida);
+       } {
+         ref-list(tail(conCero), 2);
+       }
+     }
+   }"))
+
 ;; Ejemplos de cada producción usando scan&parse (Requisito rúbrica)
 (scan&parse "GLOBALS { int x = 1; } PROGRAM { proc main() { x } }")
 (scan&parse "GLOBALS { float y = 2.5; } PROGRAM { proc main() { y } }")
@@ -691,13 +855,8 @@
 (scan&parse "GLOBALS { proc f = lambda (int a, float b) { return a } } PROGRAM { proc main() { f(1, 2.5) } }")
 (scan&parse "GLOBALS { } PROGRAM { proc main() { BLOCK { 1; 2; } } }")
 (scan&parse "GLOBALS { } PROGRAM { proc main() { LOCALS { int z = 5; } { z -> 8; z; } } }")
-
-
-;; Prueba 3 (Descomentar para verificar errores de tipo y mutabilidad):
-;; Error de tipo inicial:
-;; (eval-program (scan&parse "GLOBALS { int x = \"hola\"; } PROGRAM { proc main() { x } }"))
-;; Error al modificar constante:
-;; (eval-program (scan&parse "GLOBALS { const int c = 10; } PROGRAM { proc main() { c -> 20 } }"))
+(scan&parse "GLOBALS { string s = \"abc\"; } PROGRAM { proc main() { concatenar(s, \"def\") } }")
+(scan&parse "GLOBALS { list<int> l = (1, 2, 3); } PROGRAM { proc main() { make-list(0, empty) } }")
 
 ;; Pruebas de operaciones aritméticas y relacionales.
 (scan&parse "GLOBALS {} PROGRAM { proc main() { 2+3*4 } }")
@@ -722,15 +881,7 @@
 (eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { 2!=2 } }")) ; #f
 (eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { False<True } }")) ; #t
 
-;; Pruebas negativas: descomentar individualmente.
-;; (eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { 1/0 } }"))
-;; (eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { True+1 } }"))
-;; (eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { 1+2 -> 3 } }"))
-;; (eval-program (scan&parse "GLOBALS { int x = 1; } PROGRAM { proc main() { x -> 5/2 } }"))
-
 ;; PRUEBAS DEL CONDICIONAL IF-ELSE & SWITCH
-
-;; Condicional anidado.
 (eval-program
  (scan&parse
   "GLOBALS { int edad = 15; }
@@ -740,7 +891,6 @@
      }
    } }")) ; "Adolescente"
 
-;; Recursion.
 (eval-program
  (scan&parse
   "GLOBALS {
@@ -750,7 +900,6 @@
    }
    PROGRAM { proc main() { factorial(5) } }")) ; 120
 
-;; Ejemplo de Switch del enunciado.
 (eval-program
  (scan&parse
   "GLOBALS { string color = \"rojo\"; }
@@ -762,43 +911,6 @@
        default: { \"Color desconocido\" }
      }
    } }")) ; "Detente"
-
-;; Ejemplo de ciclo while (Pegar en la consola el contenido depsues de #;).
-#;(eval-program
- (scan&parse
-  "GLOBALS {
-    int contador = 0;
-  }
-  PROGRAM {
-      proc main() {
-          return BLOCK {
-              while (contador < 5) {
-                  print(\"Contador:\", contador);
-                  contador -> contador + 1;
-              };
-              contador;
-          }
-      }
-  }"))
-
-;; Ejemplo de ciclo while (Pegar en la consola el contenido depsues de #;).
-#;(eval-program
- (scan&parse
-  "GLOBALS {
-    int i = 0;
-    int suma = 0;
-  }
-  PROGRAM {
-      proc main() {
-          return BLOCK {
-              for (i -> 1; i <= 5; i -> i+1) {
-                  print(\"Iteracion:\", i);
-                  suma -> suma+i;
-              };
-              suma;
-          }
-      }
-  }"))
 
 ;; Factorial iterativo usando for.
 (eval-program
