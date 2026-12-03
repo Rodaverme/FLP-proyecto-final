@@ -73,9 +73,13 @@
 
  
     (expresion ("return" expresion) return-exp)
-    (expresion (comparacion resto-asignacion) operacion-exp)
+    (expresion (disyuncion resto-asignacion) operacion-exp)
     (resto-asignacion () sin-asignacion)
     (resto-asignacion ("->" expresion) con-asignacion)
+
+
+    (disyuncion (conjuncion (arbno "or" conjuncion)) or-exp)
+    (conjuncion (comparacion (arbno "and" comparacion)) and-exp)
 
 
     (comparacion (suma resto-comparacion) comparacion-exp)
@@ -83,6 +87,7 @@
     (resto-comparacion (operador-rel suma) con-comparacion)
     (operador-rel ("==") igual-op)
     (operador-rel ("!=") distinto-op)
+    (operador-rel ("<>") distinto-op2)
     (operador-rel (">") mayor-op)
     (operador-rel ("<") menor-op)
     (operador-rel (">=") mayor-igual-op)
@@ -102,6 +107,7 @@
     (factor ("True") bool-true)
     (factor ("False") bool-false)
     (factor ("-" factor) negativo-exp)
+    (factor ("not" factor) not-exp)
 
    
     (factor ("(" expresion resto-parentesis ")") parentesis-exp)
@@ -656,40 +662,78 @@
                      (eval-expression exp-main global-env))))))
 
 (define id-asignable
-  (lambda (comp)
-    (cases comparacion comp
-      (comparacion-exp (sum resto)
-        (cases resto-comparacion resto
-          (sin-comparacion ()
-            (cases suma sum
-              (suma-exp (prod ops prods)
-                (if (null? ops)
-                    (cases producto prod
-                      (producto-exp (fac ops2 facs)
-                        (if (null? ops2)
-                            (cases factor fac
-                              (id-o-llamada-exp (id cont)
-                                (cases continuacion-id cont
-                                  (sin-llamada () id)
-                                  (con-llamada (args) #f)))
-                              (else #f))
-                            #f)))
-                    #f))))
-          (con-comparacion (op derecha) #f))))))
+  (lambda (disy)
+    (cases disyuncion disy
+      (or-exp (conj rest-or)
+        (if (null? rest-or)
+            (cases conjuncion conj
+              (and-exp (comp rest-and)
+                (if (null? rest-and)
+                    (cases comparacion comp
+                      (comparacion-exp (sum resto)
+                        (cases resto-comparacion resto
+                          (sin-comparacion ()
+                            (cases suma sum
+                              (suma-exp (prod ops prods)
+                                (if (null? ops)
+                                    (cases producto prod
+                                      (producto-exp (fac ops2 facs)
+                                        (if (null? ops2)
+                                            (cases factor fac
+                                              (id-o-llamada-exp (id cont)
+                                                (cases continuacion-id cont
+                                                  (sin-llamada () id)
+                                                  (con-llamada (args) #f)))
+                                              (else #f))
+                                            #f)))
+                                    #f))))
+                          (con-comparacion (op derecha) #f))))
+                    #f)))
+            #f)))))
 
 (define eval-expression
   (lambda (exp env)
     (cases expresion exp
       (return-exp (exp-ret) (eval-expression exp-ret env))
-      (operacion-exp (comp resto)
+      (operacion-exp (disy resto)
         (cases resto-asignacion resto
-          (sin-asignacion () (eval-comparacion comp env))
+          (sin-asignacion () (eval-disyuncion disy env))
           (con-asignacion (exp-val)
-            (let ((id (id-asignable comp)))
+            (let ((id (id-asignable disy)))
               (if id
                   (set-var-env! env id (eval-expression exp-val env))
                   (eopl:error 'asignacion
                               "El lado izquierdo de -> debe ser una variable")))))))))
+
+(define eval-disyuncion
+  (lambda (exp env)
+    (cases disyuncion exp
+      (or-exp (primera resto)
+        (if (null? resto)
+            (eval-conjuncion primera env)
+            (let loop ((val (condicion-verdadera? (eval-conjuncion primera env)))
+                       (pendientes resto))
+              (cond
+                (val #t)
+                ((null? pendientes) #f)
+                (else
+                 (loop (condicion-verdadera? (eval-conjuncion (car pendientes) env))
+                       (cdr pendientes))))))))))
+
+(define eval-conjuncion
+  (lambda (exp env)
+    (cases conjuncion exp
+      (and-exp (primera resto)
+        (if (null? resto)
+            (eval-comparacion primera env)
+            (let loop ((val (condicion-verdadera? (eval-comparacion primera env)))
+                       (pendientes resto))
+              (cond
+                ((not val) #f)
+                ((null? pendientes) #t)
+                (else
+                 (loop (condicion-verdadera? (eval-comparacion (car pendientes) env))
+                       (cdr pendientes))))))))))
 
 (define eval-operaciones
   (lambda (acumulado ops restantes env evaluar aplicar)
@@ -751,6 +795,7 @@
        (cases operador-rel op
          (igual-op () (= a b))
          (distinto-op () (not (= a b)))
+         (distinto-op2 () (not (= a b)))
          (mayor-op () (> a b))
          (menor-op () (< a b))
          (mayor-igual-op () (>= a b))
@@ -848,6 +893,8 @@
           (if (real? v)
               (- v)
               (eopl:error 'aritmetica "El signo menos requiere un número: ~s" v))))
+      (not-exp (fac)
+        (not (condicion-verdadera? (eval-factor fac env))))
 
 
       (parentesis-exp (primera resto)
