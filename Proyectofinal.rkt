@@ -3,7 +3,7 @@
 ; -----------------------------------------  Integrantes --------------------------------------------------
 ;; Jean Carlo Sanchez Parra - 202610123
 ;; Jean Carlo Castañeda Trujillo - 202610106
-;; Andres Mauricio Muñoz Garcia - 2610104
+;; Andres Mauricio Muñoz Garcia - 202610104
 ;; (Agregar los demás integrantes del grupo LogicFusion)
 
 ; =========================================================================================================
@@ -117,6 +117,9 @@
     (factor ("switch" expresion "{" caso-switch (arbno caso-switch)
              "default" ":" cuerpo-control "}") switch-exp)
     (caso-switch ("case" expresion ":" cuerpo-control) un-caso-switch)
+
+    ;; Ciclo while.
+    (factor ("while" "(" expresion ")" cuerpo-control) while-exp)
 
     ;; Cuerpo de control: expresiones separadas por ; con ; final opcional.
     ;; Se factoriza el separador para evitar conflictos LL(1).
@@ -529,6 +532,17 @@
                 (eval-cuerpo-control cuerpo env)
                 (eval-casos-switch valor (cdr casos) defecto env)))))))
 
+;; Evalúa el ciclo while mediante recursión.
+(define eval-while
+  (lambda (condicion cuerpo env ultimo)
+    (if (condicion-verdadera?
+          (eval-expression condicion env))
+        (eval-while condicion
+                    cuerpo
+                    env
+                    (eval-cuerpo-control cuerpo env))
+        ultimo)))
+
 ;; Evaluación de los factores: reutiliza los casos anteriores.
 (define eval-factor
   (lambda (exp env)
@@ -550,6 +564,8 @@
       (switch-exp (selector primero resto defecto)
         (let ((valor (eval-expression selector env)))
           (eval-casos-switch valor (cons primero resto) defecto env)))
+      (while-exp (condicion cuerpo)
+        (eval-while condicion cuerpo env 0))
       (print-exp (exps)
                  (let ((vals (map (lambda (e) (eval-expression e env)) exps)))
                    (for-each (lambda (v) (display v) (display " ")) vals)
@@ -743,3 +759,21 @@
        default: { \"Color desconocido\" }
      }
    } }")) ; "Detente"
+
+;; Ejemplo de ciclo while.
+(eval-program
+ (scan&parse
+  "GLOBALS {
+    int contador = 0;
+  }
+  PROGRAM {
+      proc main() {
+          return BLOCK {
+              while (contador < 5) {
+                  print(\"Contador:\", contador);
+                  contador -> contador + 1;
+              };
+              contador;
+          }
+      }
+  }"))
