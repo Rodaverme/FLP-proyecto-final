@@ -109,6 +109,23 @@
 
     (factor ("print" "(" (separated-list expresion ",") ")") print-exp)
 
+    ;; Condicional if-else. Cada rama tiene un cuerpo de control no vacío.
+    (factor ("if" "(" expresion ")" cuerpo-control "else" cuerpo-control)
+            if-exp)
+
+    ;; Switch: al menos un case y un default obligatorio.
+    (factor ("switch" expresion "{" caso-switch (arbno caso-switch)
+             "default" ":" cuerpo-control "}") switch-exp)
+    (caso-switch ("case" expresion ":" cuerpo-control) un-caso-switch)
+
+    ;; Cuerpo de control: expresiones separadas por ; con ; final opcional.
+    ;; Se factoriza el separador para evitar conflictos LL(1).
+    (cuerpo-control ("{" expresion resto-cuerpo-control "}") un-cuerpo-control)
+    (resto-cuerpo-control () fin-cuerpo-control)
+    (resto-cuerpo-control (";" despues-separador) separador-control)
+    (despues-separador () fin-con-separador)
+    (despues-separador (expresion resto-cuerpo-control) siguiente-exp-control)
+
     ;; Secuenciación: BLOCK y LOCALS (sin cambios en su sintaxis).
     (factor
      ("BLOCK" "{" expresion ";" (arbno expresion ";") "}")
@@ -459,6 +476,59 @@
             (con-comparacion (op derecha)
               (aplicar-relacional op a (eval-suma derecha env)))))))))
 
+;; Interpreta condiciones booleanas y numéricas de LogicFusion.
+(define condicion-verdadera?
+  (lambda (valor)
+    (cond
+      ((boolean? valor) valor)
+      ((real? valor) (not (zero? valor)))
+      (else
+       (eopl:error 'condicion
+                   "Se esperaba un booleano o numero: ~s"
+                   valor)))))
+
+;; Evalúa un cuerpo de control en el ambiente actual.
+(define eval-cuerpo-control
+  (lambda (cuerpo env)
+    (cases cuerpo-control cuerpo
+      (un-cuerpo-control (primera resto)
+        (eval-resto-cuerpo-control resto
+                                   (eval-expression primera env)
+                                   env)))))
+
+;; Recorre las expresiones del cuerpo y conserva el último resultado.
+(define eval-resto-cuerpo-control
+  (lambda (resto valor env)
+    (cases resto-cuerpo-control resto
+      (fin-cuerpo-control () valor)
+      (separador-control (siguiente)
+        (cases despues-separador siguiente
+          (fin-con-separador () valor)
+          (siguiente-exp-control (exp resto-exp)
+            (eval-resto-cuerpo-control resto-exp
+                                       (eval-expression exp env)
+                                       env)))))))
+
+;; Compara valores primitivos sin cambiar el operador == del lenguaje.
+(define coinciden-switch?
+  (lambda (a b)
+    (cond
+      ((and (string? a) (string? b)) (string=? a b))
+      ((and (real? a) (real? b)) (aplicar-relacional (igual-op) a b))
+      ((and (boolean? a) (boolean? b)) (aplicar-relacional (igual-op) a b))
+      (else #f))))
+
+;; Busca la primera coincidencia y evalúa únicamente su cuerpo.
+(define eval-casos-switch
+  (lambda (valor casos defecto env)
+    (if (null? casos)
+        (eval-cuerpo-control defecto env)
+        (cases caso-switch (car casos)
+          (un-caso-switch (exp-caso cuerpo)
+            (if (coinciden-switch? valor (eval-expression exp-caso env))
+                (eval-cuerpo-control cuerpo env)
+                (eval-casos-switch valor (cdr casos) defecto env)))))))
+
 ;; Evaluación de los factores: reutiliza los casos anteriores.
 (define eval-factor
   (lambda (exp env)
@@ -473,6 +543,13 @@
               (- v)
               (eopl:error 'aritmetica "El signo menos requiere un número: ~s" v))))
       (agrupacion-exp (e) (eval-expression e env))
+      (if-exp (condicion rama-verdadera rama-falsa)
+        (if (condicion-verdadera? (eval-expression condicion env))
+            (eval-cuerpo-control rama-verdadera env)
+            (eval-cuerpo-control rama-falsa env)))
+      (switch-exp (selector primero resto defecto)
+        (let ((valor (eval-expression selector env)))
+          (eval-casos-switch valor (cons primero resto) defecto env)))
       (print-exp (exps)
                  (let ((vals (map (lambda (e) (eval-expression e env)) exps)))
                    (for-each (lambda (v) (display v) (display " ")) vals)
@@ -603,7 +680,7 @@
 ;; Error al modificar constante:
 ;; (eval-program (scan&parse "GLOBALS { const int c = 10; } PROGRAM { proc main() { c -> 20 } }"))
 
-;; Pruebas de gramática y evaluación (operaciones aritméticas y relacionales).
+;; Pruebas de operaciones aritméticas y relacionales.
 (scan&parse "GLOBALS {} PROGRAM { proc main() { 2+3*4 } }")
 (scan&parse "GLOBALS {} PROGRAM { proc main() { (2+3)*4-5/2 } }")
 (scan&parse "GLOBALS {} PROGRAM { proc main() { -2.5 } }")
@@ -631,3 +708,38 @@
 ;; (eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { True+1 } }"))
 ;; (eval-program (scan&parse "GLOBALS {} PROGRAM { proc main() { 1+2 -> 3 } }"))
 ;; (eval-program (scan&parse "GLOBALS { int x = 1; } PROGRAM { proc main() { x -> 5/2 } }"))
+
+;; PRUEBAS DEL CONDICIONAL IF-ELSE & SWITCH
+
+;; Condicional anidado.
+(eval-program
+ (scan&parse
+  "GLOBALS { int edad = 15; }
+   PROGRAM { proc main() {
+     return if (edad<13) { \"Nino\" } else {
+       if (edad<18) { \"Adolescente\" } else { \"Adulto\" }
+     }
+   } }")) ; "Adolescente"
+
+;; Recursion.
+(eval-program
+ (scan&parse
+  "GLOBALS {
+     proc factorial = lambda (int n) {
+       return if (n<=1) { 1 } else { n*factorial(n-1) }
+     }
+   }
+   PROGRAM { proc main() { factorial(5) } }")) ; 120
+
+;; Ejemplo de Switch del enunciado.
+(eval-program
+ (scan&parse
+  "GLOBALS { string color = \"rojo\"; }
+   PROGRAM { proc main() {
+     switch color {
+       case \"rojo\": { \"Detente\" }
+       case \"amarillo\": { \"Precaucion\" }
+       case \"verde\": { \"Sigue\" }
+       default: { \"Color desconocido\" }
+     }
+   } }")) ; "Detente"
