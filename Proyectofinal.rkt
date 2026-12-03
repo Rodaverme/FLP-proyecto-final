@@ -68,8 +68,8 @@
     (tipo-dato ("void") tipo-void)
     (tipo-dato ("sat") tipo-sat)
     (tipo-dato ("list" "<" tipo-dato ">") tipo-list)
-
     (tipo-dato ("vector" "<" tipo-dato ">") tipo-vector)
+    (tipo-dato ("dict" "<" tipo-dato "," tipo-dato ">") tipo-dict)
 
  
     (expresion ("return" expresion) return-exp)
@@ -108,6 +108,8 @@
     (resto-parentesis () es-agrupacion)
     (resto-parentesis ("," (separated-list expresion ",")) es-lista-lit)
     (factor ("[" (separated-list expresion ",") "]") vector-lit-exp)
+    (factor ("{" (separated-list entrada-dict ",") "}") dict-lit-exp)
+    (entrada-dict (expresion ":" expresion) una-entrada-dict)
 
     
     (factor (identificador continuacion-id) id-o-llamada-exp)
@@ -140,6 +142,17 @@
     (factor ("append-vector" "(" expresion "," expresion ")") vec-append-exp)
     (factor ("delete-val-vector" "(" expresion "," expresion ")") vec-delete-exp)
     (factor ("insert-val-vector" "(" expresion "," expresion "," expresion ")") vec-insert-exp)
+
+
+    (factor ("create-dict" "(" (separated-list expresion ",") ")") dict-create-exp)
+    (factor ("dict?" "(" expresion ")") dict-pred-exp)
+    (factor ("ref-dict" "(" expresion "," expresion ")") dict-ref-exp)
+    (factor ("set-dict" "(" expresion "," expresion "," expresion ")") dict-set-exp)
+    (factor ("append-dict" "(" expresion "," expresion "," expresion ")") dict-append-exp)
+    (factor ("keys" "(" expresion ")") dict-keys-exp)
+    (factor ("keys-dict" "(" expresion ")") dict-keys-dict-exp)
+    (factor ("values" "(" expresion ")") dict-values-exp)
+    (factor ("values-dict" "(" expresion ")") dict-values-dict-exp)
 
  
     (factor ("if" "(" expresion ")" cuerpo-control "else" cuerpo-control)
@@ -223,6 +236,13 @@
    (box vector?)))
 
 
+(define-datatype lf-dict lf-dict?
+  (un-lf-dict
+   (clave-tipo tipo-dato?)
+   (valor-tipo tipo-dato?)
+   (box vector?)))
+
+
 (define-datatype celda celda?
   (una-celda
    (tipo tipo-dato?)
@@ -257,12 +277,18 @@
                       (cases lf-list val
                         (una-lf-list (elems)
                                      (todos-cumplen-tipo? subtipo elems)))))
-      
       (tipo-vector (subtipo)
                    (and (lf-vector? val)
                         (cases lf-vector val
                           (un-lf-vector (t box)
-                                        (todos-cumplen-tipo? subtipo (vector->list (vector-ref box 0))))))))))
+                                        (todos-cumplen-tipo? subtipo (vector->list (vector-ref box 0)))))))
+      (tipo-dict (k-tipo v-tipo)
+                 (and (lf-dict? val)
+                      (cases lf-dict val
+                        (un-lf-dict (kt vt box)
+                                    (let ((pares (vector-ref box 0)))
+                                      (and (todos-cumplen-tipo? k-tipo (map car pares))
+                                           (todos-cumplen-tipo? v-tipo (map cdr pares)))))))))))
 
 (define valor-defecto-tipo
   (lambda (tipo)
@@ -274,7 +300,8 @@
       (tipo-void () 0)
       (tipo-sat () #f)
       (tipo-list (t) (una-lf-list '()))
-      (tipo-vector (t) (un-lf-vector t (vector (vector)))))))
+      (tipo-vector (t) (un-lf-vector t (vector (vector))))
+      (tipo-dict (kt vt) (un-lf-dict kt vt (vector '()))))))
 
 (define adaptar-valor-a-tipo
   (lambda (tipo val)
@@ -292,6 +319,14 @@
                                                           (un-lf-vector subtipo box))))
                                          (else val))))
                        val))
+      (tipo-dict (k-tipo v-tipo)
+                 (if (lf-dict? val)
+                     (cases lf-dict val
+                       (un-lf-dict (kt-actual vt-actual box)
+                                   (cases tipo-dato kt-actual
+                                     (tipo-void () (un-lf-dict k-tipo v-tipo box))
+                                     (else val))))
+                     val))
       (else val))))
 
 (define crear-celda
@@ -396,6 +431,7 @@
       ((boolean? e1) (boolean? e2))
       ((lf-list? e1) (lf-list? e2))
       ((lf-vector? e1) (lf-vector? e2))
+      ((lf-dict? e1) (lf-dict? e2))
       (else #t))))
 
 
@@ -431,6 +467,34 @@
           (else
            (vector-set! nuevo j (vector-ref v i))
            (loop (+ i 1) (+ j 1))))))))
+
+
+(define clave-valida-dict?
+  (lambda (k)
+    (or (string? k)
+        (number? k)
+        (boolean? k)
+        (lf-list? k))))
+
+(define dict-actualizar-pares
+  (lambda (pares k v)
+    (cond
+      ((null? pares) (list (cons k v)))
+      ((equal? (caar pares) k)
+       (cons (cons k v) (cdr pares)))
+      (else
+       (cons (car pares) (dict-actualizar-pares (cdr pares) k v))))))
+
+(define construir-dict-desde-pares
+  (lambda (pares-raw who)
+    (let loop ((rest pares-raw) (acum '()))
+      (if (null? rest)
+          (un-lf-dict (tipo-void) (tipo-void) (vector acum))
+          (let ((k (caar rest))
+                (v (cdar rest)))
+            (if (clave-valida-dict? k)
+                (loop (cdr rest) (dict-actualizar-pares acum k v))
+                (eopl:error who "Clave inválida (debe ser inmutable: int, float, string, bool o list): ~s" k)))))))
 
 
 ; =========================================================================================================
@@ -719,6 +783,16 @@
         (un-lf-vector (tipo-void)
                       (vector (list->vector (map (lambda (e) (eval-expression e env)) exps)))))
 
+
+      (dict-lit-exp (entradas)
+        (let ((pares (map (lambda (ent)
+                            (cases entrada-dict ent
+                              (una-entrada-dict (ek ev)
+                                                (cons (eval-expression ek env)
+                                                      (eval-expression ev env)))))
+                          entradas)))
+          (construir-dict-desde-pares pares 'dict-literal)))
+
    
       (str-longitud-exp (exp-str)
         (let ((s (eval-expression exp-str env)))
@@ -857,6 +931,101 @@
                                           v)
                                         (eopl:error 'insert-val-vector "Tipo inválido ~s para vector ~s" val t))))))
               (eopl:error 'insert-val-vector "Se esperaba un vector, se recibió: ~s" v))))
+
+
+      (dict-create-exp (exps)
+        (let ((vals (map (lambda (e) (eval-expression e env)) exps)))
+          (let agrupar ((rest vals) (pares '()))
+            (cond
+              ((null? rest)
+               (construir-dict-desde-pares (reverse pares) 'create-dict))
+              ((null? (cdr rest))
+               (eopl:error 'create-dict "Número impar de argumentos: cada clave requiere un valor"))
+              (else
+               (agrupar (cddr rest) (cons (cons (car rest) (cadr rest)) pares)))))))
+
+      (dict-pred-exp (exp-x)
+        (lf-dict? (eval-expression exp-x env)))
+
+      (dict-ref-exp (exp-dict exp-k)
+        (let ((d (eval-expression exp-dict env))
+              (k (eval-expression exp-k env)))
+          (if (lf-dict? d)
+              (cases lf-dict d
+                (un-lf-dict (kt vt box)
+                            (let ((par (assoc k (vector-ref box 0))))
+                              (if par
+                                  (cdr par)
+                                  (eopl:error 'ref-dict "Clave no encontrada en el diccionario: ~s" k)))))
+              (eopl:error 'ref-dict "Se esperaba un diccionario, se recibió: ~s" d))))
+
+      (dict-set-exp (exp-dict exp-k exp-v)
+        (let ((d (eval-expression exp-dict env))
+              (k (eval-expression exp-k env))
+              (v (eval-expression exp-v env)))
+          (if (lf-dict? d)
+              (cases lf-dict d
+                (un-lf-dict (kt vt box)
+                            (let ((pares (vector-ref box 0)))
+                              (if (not (assoc k pares))
+                                  (eopl:error 'set-dict "La clave ~s no existe en el diccionario" k)
+                                  (if (tipo-valido? vt v)
+                                      (begin
+                                        (vector-set! box 0 (dict-actualizar-pares pares k v))
+                                        d)
+                                      (eopl:error 'set-dict "Valor ~s inválido para tipo ~s" v vt))))))
+              (eopl:error 'set-dict "Se esperaba un diccionario, se recibió: ~s" d))))
+
+      (dict-append-exp (exp-dict exp-k exp-v)
+        (let ((d (eval-expression exp-dict env))
+              (k (eval-expression exp-k env))
+              (v (eval-expression exp-v env)))
+          (if (lf-dict? d)
+              (cases lf-dict d
+                (un-lf-dict (kt vt box)
+                            (cond
+                              ((not (clave-valida-dict? k))
+                               (eopl:error 'append-dict "Clave inválida (debe ser inmutable): ~s" k))
+                              ((not (tipo-valido? kt k))
+                               (eopl:error 'append-dict "Clave ~s inválida para tipo ~s" k kt))
+                              ((not (tipo-valido? vt v))
+                               (eopl:error 'append-dict "Valor ~s inválido para tipo ~s" v vt))
+                              (else
+                               (vector-set! box 0 (dict-actualizar-pares (vector-ref box 0) k v))
+                               d))))
+              (eopl:error 'append-dict "Se esperaba un diccionario, se recibió: ~s" d))))
+
+      (dict-keys-exp (exp-dict)
+        (let ((d (eval-expression exp-dict env)))
+          (if (lf-dict? d)
+              (cases lf-dict d
+                (un-lf-dict (kt vt box)
+                            (una-lf-list (map car (vector-ref box 0)))))
+              (eopl:error 'keys "Se esperaba un diccionario, se recibió: ~s" d))))
+
+      (dict-keys-dict-exp (exp-dict)
+        (let ((d (eval-expression exp-dict env)))
+          (if (lf-dict? d)
+              (cases lf-dict d
+                (un-lf-dict (kt vt box)
+                            (un-lf-vector kt (vector (list->vector (map car (vector-ref box 0)))))))
+              (eopl:error 'keys-dict "Se esperaba un diccionario, se recibió: ~s" d))))
+
+      (dict-values-exp (exp-dict)
+        (let ((d (eval-expression exp-dict env)))
+          (if (lf-dict? d)
+              (cases lf-dict d
+                (un-lf-dict (kt vt box)
+                            (una-lf-list (map cdr (vector-ref box 0)))))
+              (eopl:error 'values "Se esperaba un diccionario, se recibió: ~s" d))))
+
+      (dict-values-dict-exp (exp-dict)
+        (let ((d (eval-expression exp-dict env)))
+          (if (lf-dict? d)
+              (cases lf-dict d
+                (un-lf-dict (kt vt box)
+                            (un-lf-vector vt (vector (list->vector (map cdr (vector-ref box 0)))))))
+              (eopl:error 'values-dict "Se esperaba un diccionario, se recibió: ~s" d))))
 
      
       (if-exp (condicion rama-verdadera rama-falsa)
@@ -1037,6 +1206,21 @@
      }
    }"))
 
+(eval-program
+ (scan&parse
+  "GLOBALS {
+     dict<string, int> edades = {\"Ana\": 20, \"Luis\": 22};
+   }
+   PROGRAM {
+     proc main() {
+       return BLOCK {
+         set-dict(edades, \"Ana\", 21);
+         append-dict(edades, \"Marta\", 25);
+         ref-dict(edades, \"Marta\") + length(keys(edades));
+       }
+     }
+   }"))
+
 ;; Ejemplos de cada producción usando scan&parse (Requisito rúbrica)
 (scan&parse "GLOBALS { int x = 1; } PROGRAM { proc main() { x } }")
 (scan&parse "GLOBALS { float y = 2.5; } PROGRAM { proc main() { y } }")
@@ -1051,6 +1235,7 @@
 (scan&parse "GLOBALS { list<int> l = (1, 2, 3); } PROGRAM { proc main() { make-list(0, empty) } }")
 ;; Ejemplo de producción de vectores con scan&parse
 (scan&parse "GLOBALS { vector<int> v = [1, 2, 3]; } PROGRAM { proc main() { make-vector(4) } }")
+(scan&parse "GLOBALS { dict<string, int> d = create-dict(\"a\", 1); } PROGRAM { proc main() { keys(d) } }")
 
 ;; Pruebas de operaciones aritméticas y relacionales.
 (scan&parse "GLOBALS {} PROGRAM { proc main() { 2+3*4 } }")
